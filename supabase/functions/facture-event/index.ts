@@ -391,7 +391,7 @@ Deno.serve(async (req: Request) => {
       const rejectData = await rejectRes.json().catch(() => null)
       console.log(`[facture-event] REJECT/V2 response (${rejectRes.status}):`, JSON.stringify(rejectData))
 
-      const rejectSuccess = rejectRes.ok || rejectData?.isSuccess === true || rejectData?.eventItems?.[0]?.shortDescription?.includes('rechazado') || rejectData?.eventItems?.[0]?.shortDescription?.includes('reclamar')
+      const rejectSuccess = (rejectRes.ok && rejectData?.isSuccess !== false) || rejectData?.isSuccess === true || rejectData?.eventItems?.[0]?.shortDescription?.includes('rechazado') || rejectData?.eventItems?.[0]?.shortDescription?.includes('reclamar')
 
       return new Response(
         JSON.stringify({
@@ -461,14 +461,14 @@ Deno.serve(async (req: Request) => {
     console.log(`[facture-event] ACCEPT/V2 response (${acceptRes.status}):`, JSON.stringify(acceptData))
 
     const receiveDesc = (receiveData?.eventItems?.[0]?.shortDescription || receiveData?.message || '').toLowerCase()
-    const receiveSuccess = receiveRes.ok || 
+    const receiveSuccess = (receiveRes.ok && receiveData?.isSuccess !== false) || 
       receiveData?.isSuccess === true || 
       receiveDesc.includes('recibido') ||
       receiveDesc.includes('aceptado') ||
       receiveDesc.includes('ya se encuentra')
 
     const acceptDesc = (acceptData?.eventItems?.[0]?.shortDescription || acceptData?.message || '').toLowerCase()
-    const acceptSuccess = acceptRes.ok || 
+    const acceptSuccess = (acceptRes.ok && acceptData?.isSuccess !== false) || 
       acceptData?.isSuccess === true || 
       acceptDesc.includes('aceptado') ||
       acceptDesc.includes('ya se encuentra')

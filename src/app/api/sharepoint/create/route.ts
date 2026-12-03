@@ -241,6 +241,16 @@ export async function POST(req: NextRequest) {
                         detalles: sapErr
                     });
                 }
+
+                // Emitir eventos Facture (032 + 033) para documentos auto-aprobados
+                try {
+                    const { triggerFactureEventForInvoice } = await import('@/lib/facture');
+                    await triggerFactureEventForInvoice(generatedId, 'Aprobado', {
+                        responsableName: responsableName || undefined
+                    });
+                } catch (factureErr: any) {
+                    console.error('[Auto-Approve] Error emitiendo evento Facture:', factureErr);
+                }
             }
         } catch (_autoErr) {}
 

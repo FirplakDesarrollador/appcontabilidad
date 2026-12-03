@@ -115,7 +115,7 @@ export async function sendReceiveGoods(
     const responseData = await res.json().catch(() => null);
 
     const errDesc = (responseData?.eventItems?.[0]?.shortDescription || responseData?.message || "").toLowerCase();
-    const isSuccess = res.ok || 
+    const isSuccess = (res.ok && responseData?.isSuccess !== false) || 
       responseData?.isSuccess === true || 
       errDesc.includes('recibido') ||
       errDesc.includes('aceptado') ||
@@ -177,7 +177,7 @@ export async function sendAcceptDocument(
     const responseData = await res.json().catch(() => null);
 
     const errDesc = (responseData?.eventItems?.[0]?.shortDescription || responseData?.message || "").toLowerCase();
-    const isSuccess = res.ok || 
+    const isSuccess = (res.ok && responseData?.isSuccess !== false) || 
       responseData?.isSuccess === true || 
       errDesc.includes('aceptado') ||
       errDesc.includes('ya se encuentra');
@@ -241,7 +241,7 @@ export async function sendRejectDocument(
 
     const responseData = await res.json().catch(() => null);
 
-    const isSuccess = res.ok || 
+    const isSuccess = (res.ok && responseData?.isSuccess !== false) || 
       responseData?.isSuccess === true || 
       responseData?.eventItems?.[0]?.shortDescription?.includes('rechazado') ||
       responseData?.message?.includes('rechazado');

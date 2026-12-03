@@ -183,6 +183,60 @@ function extraerSubtotal(docData: any, item: any): number {
   return Number(fallback) || 0
 }
 
+async function emitirEventoAutoAprobacion(
+  supabase: any,
+  facturaId: number,
+  responsableName?: string | null
+) {
+  try {
+    console.log(`[sincronizar-con-facture] 🚀 Factura ${facturaId} auto-aprobada: disparando eventos Facture (032 + 033)...`)
+    const { data, error } = await supabase.functions.invoke('facture-event', {
+      body: {
+        invoiceId: facturaId,
+        action: 'Aprobado',
+        extraDetails: {
+          responsableName: responsableName || 'Aprobación Automática'
+        }
+      }
+    })
+    const ok = !error && data?.success === true
+    const errMsg = ok
+      ? null
+      : String(error?.message || data?.error || 'Error invocando facture-event en auto-aprobación').slice(0, 500)
+
+    await supabase
+      .from('Registro_Facturas')
+      .update({
+        evento_facture_estado: ok ? 'ok' : 'error',
+        evento_facture_accion: 'Aprobado',
+        evento_facture_error: errMsg,
+        evento_facture_intentos: 1,
+        evento_facture_fecha: new Date().toISOString()
+      })
+      .eq('ID', facturaId)
+
+    if (ok) {
+      console.log(`[sincronizar-con-facture] ✅ Eventos Facture emitidos para auto-aprobada ${facturaId}`)
+    } else {
+      console.warn(`[sincronizar-con-facture] ⚠️ Falló evento Facture para auto-aprobada ${facturaId}: ${errMsg}`)
+    }
+  } catch (err: any) {
+    console.error(`[sincronizar-con-facture] Error emitiendo evento auto-aprobación para ${facturaId}:`, err)
+    try {
+      await supabase
+        .from('Registro_Facturas')
+        .update({
+          evento_facture_estado: 'error',
+          evento_facture_accion: 'Aprobado',
+          evento_facture_error: String(err?.message || 'Excepción invocando facture-event').slice(0, 500),
+          evento_facture_intentos: 1,
+          evento_facture_fecha: new Date().toISOString()
+        })
+        .eq('ID', facturaId)
+    } catch (_uErr) {}
+  }
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
@@ -236,7 +290,8 @@ Deno.serve(async (req: Request) => {
         const ldf = item.ldf || item.documentCode || ''
         const rawNumber = item.number || item.documentCode || ldf
         const docType = (item.documentTypeCode || ldf.split('-')[0] || '').toUpperCase()
-        const isNC = docType.includes('NC') || ldf.startsWith('NC') || (rawNumber && String(rawNumber).toUpperCase().startsWith('NC'))
+        const isFacturaDocType = docType.includes('FACTURA') || ldf.toUpperCase().startsWith('FACTURA-')
+        const isNC = !isFacturaDocType && (docType.includes('NC') || ldf.toUpperCase().startsWith('NC') || (rawNumber && /^NC(?:-|\d)/i.test(String(rawNumber).trim())))
         const docNumberToSave = (isNC && item.documentCode && !item.documentCode.includes('('))
           ? item.documentCode
           : (isNC && !String(rawNumber).toUpperCase().startsWith('NC')
@@ -357,6 +412,7 @@ Deno.serve(async (req: Request) => {
               .single()
             if (checkData?.Aprobacion_Doliente === 'Aprobado') {
               isAutoApproved = true
+              await emitirEventoAutoAprobacion(supabase, generatedId, responsable)
             }
           } catch (_cErr) {}
 
@@ -472,7 +528,8 @@ Deno.serve(async (req: Request) => {
       const notificationId = item.id
       const rawNumber = item.number || item.documentCode || item.documentNumber || ldf
       const docType = (item.documentTypeCode || ldf.split('-')[0] || '').toUpperCase()
-      const isNC = docType.includes('NC') || ldf.startsWith('NC') || (rawNumber && String(rawNumber).toUpperCase().startsWith('NC'))
+      const isFacturaDocType = docType.includes('FACTURA') || ldf.toUpperCase().startsWith('FACTURA-')
+      const isNC = !isFacturaDocType && (docType.includes('NC') || ldf.toUpperCase().startsWith('NC') || (rawNumber && /^NC(?:-|\d)/i.test(String(rawNumber).trim())))
       const docNumberToSave = (isNC && item.documentCode && !item.documentCode.includes('('))
         ? item.documentCode
         : (isNC && !String(rawNumber).toUpperCase().startsWith('NC')
@@ -603,6 +660,7 @@ Deno.serve(async (req: Request) => {
             .single()
           if (checkData?.Aprobacion_Doliente === 'Aprobado') {
             isAutoApproved = true
+            await emitirEventoAutoAprobacion(supabase, generatedId, responsable)
           }
         } catch (_cErr) {}
 
