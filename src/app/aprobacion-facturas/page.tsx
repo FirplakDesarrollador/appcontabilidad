@@ -572,6 +572,21 @@ export default function InvoicesPage() {
     const [centrosCostosList, setCentrosCostosList] = useState<any[]>([]);
     const [cuentasList, setCuentasList] = useState<any[]>([]);
 
+    // Edición completa de detalles de factura (solo roles con permisos)
+    const [isEditingDetails, setIsEditingDetails] = useState(false);
+    const [isSavingDetails, setIsSavingDetails] = useState(false);
+    const [editForm, setEditForm] = useState({
+        Nro_Factura: "",
+        Proveedor: "",
+        Nit: "",
+        Consecutivo: "",
+        Valor_total: "",
+        tiene_anticipo: "Sin anticipo",
+        Observaciones: "",
+        Aprobacion_Doliente: "Por Aprobar",
+    });
+    const [editDistribuciones, setEditDistribuciones] = useState<{ centroCosto: string; cuenta: string; valor: string }[]>([]);
+
     const [columnFilters, setColumnFilters] = useState({
         invoice: "",
         provider: "",
@@ -859,6 +874,7 @@ export default function InvoicesPage() {
     useEffect(() => {
         setPendingResponsibleUser(null);
         setIsEditingResponsible(false);
+        setIsEditingDetails(false);
     }, [selectedInvoice]);
 
     useEffect(() => {
@@ -1224,6 +1240,157 @@ export default function InvoicesPage() {
         }
     };
 
+    const startEditingDetails = () => {
+        if (!selectedInvoice || role === 'viewer') return;
+        if (centrosCostosList.length === 0) {
+            fetchCatalogos();
+        }
+        const anticipoFormatted = formatAnticipo(selectedInvoice.tiene_anticipo);
+        let anticipoVal = "Sin anticipo";
+        if (anticipoFormatted === "Con anticipo") anticipoVal = "Con anticipo";
+        else if (anticipoFormatted === "Compra con Tarjeta") anticipoVal = "Compra con tarjeta";
+
+        setEditForm({
+            Nro_Factura: selectedInvoice.Nro_Factura || "",
+            Proveedor: selectedInvoice.Proveedor || "",
+            Nit: selectedInvoice.Nit || "",
+            Consecutivo: selectedInvoice.Consecutivo || "",
+            Valor_total: selectedInvoice.Monto !== undefined && selectedInvoice.Monto !== null ? String(selectedInvoice.Monto) : "",
+            tiene_anticipo: anticipoVal,
+            Observaciones: selectedInvoice.Observaciones || "",
+            Aprobacion_Doliente: selectedInvoice.Aprobacion_Doliente || "Por Aprobar",
+        });
+
+        let parsedCC: { centroCosto: string; cuenta: string; valor: string }[] = [];
+        const rawSource = selectedInvoice.centro_costos || selectedInvoice.tablaCostos;
+        if (rawSource) {
+            try {
+                const parsed = typeof rawSource === 'string' ? JSON.parse(rawSource) : rawSource;
+                if (Array.isArray(parsed)) {
+                    parsedCC = parsed.map((p: any) => ({
+                        centroCosto: String(p.centroCosto || p.centroCostos || p.centro_costos || p.CentroCosto || p.Centro_Costos || "").trim(),
+                        cuenta: String(p.cuenta || p.Cuenta || "").trim(),
+                        valor: p.valor !== undefined && p.valor !== null ? String(p.valor) : (p.Valor !== undefined && p.Valor !== null ? String(p.Valor) : ""),
+                    }));
+                }
+            } catch {
+                // fallback
+            }
+        }
+        if (parsedCC.length === 0) {
+            parsedCC = [{ centroCosto: "", cuenta: "", valor: selectedInvoice.Monto !== undefined && selectedInvoice.Monto !== null ? String(selectedInvoice.Monto) : "" }];
+        }
+        setEditDistribuciones(parsedCC);
+        setIsEditingDetails(true);
+    };
+
+    const getCCOptionsForEdit = (currentValue: string) => {
+        const seen = new Set<string>();
+        const opts: { value: string; label: string }[] = [];
+        for (const c of centrosCostosList) {
+            const label = `${c.codigo ? c.codigo + ' - ' : ''}${c.Título}`;
+            if (!seen.has(label)) {
+                seen.add(label);
+                opts.push({ value: label, label });
+            }
+        }
+        if (currentValue && !seen.has(currentValue)) {
+            opts.unshift({ value: currentValue, label: currentValue });
+        }
+        return opts;
+    };
+
+    const getCuentaOptionsForEdit = (ccLabel: string, currentValue: string) => {
+        const opts: { value: string; label: string }[] = [];
+        const seen = new Set<string>();
+        if (ccLabel) {
+            const isNoAplica = ccLabel.toLowerCase().includes("no aplica");
+            let filtered = cuentasList;
+            if (isNoAplica) {
+                filtered = cuentasList.filter((c: any) =>
+                    c.Título?.startsWith("0") ||
+                    c.Título?.startsWith("22") ||
+                    c.Título?.startsWith("1465") ||
+                    c.Título?.startsWith("740105") ||
+                    c.Título?.startsWith("530515") ||
+                    c.Título?.startsWith("1105")
+                );
+            } else {
+                const selectedCC = centrosCostosList.find(
+                    (c: any) => `${c.codigo ? c.codigo + ' - ' : ''}${c.Título}` === ccLabel
+                );
+                const prefix = selectedCC?.cuentas_asociadas?.toString();
+                const isGV = ccLabel.toUpperCase().startsWith("GV");
+                if (prefix) {
+                    filtered = cuentasList.filter((c: any) =>
+                        c.Título?.startsWith(prefix) || (isGV && c.Título?.startsWith("26059510"))
+                    );
+                }
+            }
+            for (const c of filtered) {
+                if (c.Título && !seen.has(c.Título)) {
+                    seen.add(c.Título);
+                    opts.push({ value: c.Título, label: c.Título });
+                }
+            }
+        }
+        if (currentValue && !seen.has(currentValue)) {
+            opts.unshift({ value: currentValue, label: currentValue });
+        }
+        return opts;
+    };
+
+    const handleSaveDetails = async () => {
+        if (!selectedInvoice || role === 'viewer') return;
+        setIsSavingDetails(true);
+        try {
+            const cleanedDist = editDistribuciones.filter(
+                (r) => r.centroCosto.trim() !== "" || r.cuenta.trim() !== "" || r.valor.trim() !== ""
+            );
+            const res = await fetch(`/api/facturas/${selectedInvoice.id}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    ...editForm,
+                    centro_costos: cleanedDist,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                alert(`❌ ${data.error || "Error al guardar los cambios"}`);
+                return;
+            }
+            const saved = data.item || {};
+            const applySaved = (inv: SharePointInvoice): SharePointInvoice => {
+                if (String(inv.id) !== String(selectedInvoice.id)) return inv;
+                return {
+                    ...inv,
+                    Nro_Factura: saved.Nro_Factura ?? editForm.Nro_Factura,
+                    Proveedor: saved.Proveedor ?? editForm.Proveedor,
+                    Nit: saved.Nit ?? editForm.Nit,
+                    Consecutivo: saved.Consecutivo ?? editForm.Consecutivo,
+                    Monto: saved.Valor_total !== undefined ? saved.Valor_total : editForm.Valor_total,
+                    tiene_anticipo: saved.tiene_anticipo ?? editForm.tiene_anticipo,
+                    Observaciones: saved.Observaciones ?? editForm.Observaciones,
+                    Aprobacion_Doliente: saved.Aprobacion_Doliente ?? editForm.Aprobacion_Doliente,
+                    FechaAprobacion: saved.FechaAprobacion ?? inv.FechaAprobacion,
+                    centro_costos: saved.centro_costos !== undefined ? saved.centro_costos : inv.centro_costos,
+                    tablaCostos: saved.tablaCostos !== undefined ? saved.tablaCostos : inv.tablaCostos,
+                };
+            };
+            setPendingInvoices(prev => prev.map(applySaved));
+            setProcessedInvoices(prev => prev.map(applySaved));
+            setSelectedInvoice(prev => prev ? applySaved(prev) : null);
+            setIsEditingDetails(false);
+            alert("✅ Cambios guardados correctamente");
+        } catch (err) {
+            console.error("Error saving invoice details:", err);
+            alert("❌ Error de conexión al guardar cambios");
+        } finally {
+            setIsSavingDetails(false);
+        }
+    };
+
     const handleManualSapSync = async (inv: SharePointInvoice) => {
         if (!confirm(`¿Estás seguro de crear un documento preliminar en SAP para la factura ${inv.Nro_Factura}?`)) return;
         
@@ -1355,7 +1522,7 @@ export default function InvoicesPage() {
             }
             if (typeof parsedTable === 'object' && parsedTable && parsedTable.Url) {
                 tableCostContent = <a href={parsedTable.Url} target="_blank" rel="noopener noreferrer" className="inline-flex mt-3 bg-blue-50 text-blue-600 px-4 py-2 rounded-xl hover:bg-blue-100 transition-colors text-sm font-bold items-center gap-2"><FileText className="h-4 w-4" /> Ver tabla adjunta</a>;
-            } else {
+            } else if (!(costCenterContent && Array.isArray(parsedTable))) {
                 tableCostContent = <div className="text-sm font-bold text-[#254153] whitespace-pre-wrap cursor-text select-text mt-2">{String(tableCostStr)}</div>;
             }
         }
@@ -2439,22 +2606,68 @@ export default function InvoicesPage() {
                             className="bg-white rounded-[32px] shadow-2xl w-full max-w-4xl relative overflow-hidden border border-white/20 flex flex-col max-h-[95vh]"
                         >
                             <div className="p-8 overflow-y-auto custom-scrollbar">
-                                <div className="flex justify-between items-start mb-8">
+                                <div className="flex justify-between items-start gap-4 mb-8">
                                     <div className="flex items-center gap-4">
-                                        <div className="h-14 w-14 bg-blue-50 rounded-2xl flex items-center justify-center shadow-inner">
+                                        <div className="h-14 w-14 bg-blue-50 rounded-2xl flex items-center justify-center shadow-inner shrink-0">
                                             <Paperclip className="h-7 w-7 text-blue-500" />
                                         </div>
                                         <div>
                                             <h3 className="text-2xl font-black text-[#254153]">Detalle de Factura</h3>
-                                            <p className="text-gray-400 font-bold tabular-nums">#{selectedInvoice.Nro_Factura || selectedInvoice.id}</p>
+                                            {isEditingDetails ? (
+                                                <div className="flex items-center gap-1.5 mt-1">
+                                                    <span className="text-gray-400 font-bold">#</span>
+                                                    <input
+                                                        type="text"
+                                                        value={editForm.Nro_Factura}
+                                                        onChange={(e) => setEditForm(prev => ({ ...prev, Nro_Factura: e.target.value }))}
+                                                        placeholder="Nro. Factura"
+                                                        className="px-2.5 py-1 bg-white border border-blue-200 rounded-lg text-sm font-bold text-[#254153] focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                                                    />
+                                                </div>
+                                            ) : (
+                                                <p className="text-gray-400 font-bold tabular-nums">#{selectedInvoice.Nro_Factura || selectedInvoice.id}</p>
+                                            )}
                                         </div>
                                     </div>
-                                    <button
-                                        onClick={() => setSelectedInvoice(null)}
-                                        className="h-12 w-12 rounded-2xl bg-gray-50 flex items-center justify-center hover:bg-rose-50 hover:text-rose-500 transition-all text-gray-400 border border-gray-100"
-                                    >
-                                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
-                                    </button>
+                                    <div className="flex items-center gap-2">
+                                        {role !== 'viewer' && !isEditingDetails && (
+                                            <button
+                                                type="button"
+                                                onClick={startEditingDetails}
+                                                className="h-11 px-4 rounded-2xl bg-[#254153]/5 hover:bg-[#254153] text-[#254153] hover:text-white transition-all text-xs font-extrabold flex items-center gap-2 border border-[#254153]/15 cursor-pointer"
+                                            >
+                                                <Edit2 className="h-3.5 w-3.5" />
+                                                Editar campos
+                                            </button>
+                                        )}
+                                        {role !== 'viewer' && isEditingDetails && (
+                                            <>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setIsEditingDetails(false)}
+                                                    disabled={isSavingDetails}
+                                                    className="h-11 px-4 rounded-2xl bg-gray-100 hover:bg-gray-200 text-gray-600 transition-all text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                                                >
+                                                    Cancelar
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={handleSaveDetails}
+                                                    disabled={isSavingDetails}
+                                                    className="h-11 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white transition-all text-xs font-extrabold flex items-center gap-2 shadow-sm cursor-pointer disabled:opacity-50"
+                                                >
+                                                    {isSavingDetails ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                                                    Guardar
+                                                </button>
+                                            </>
+                                        )}
+                                        <button
+                                            onClick={() => setSelectedInvoice(null)}
+                                            className="h-12 w-12 rounded-2xl bg-gray-50 flex items-center justify-center hover:bg-rose-50 hover:text-rose-500 transition-all text-gray-400 border border-gray-100"
+                                        >
+                                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
+                                        </button>
+                                    </div>
                                 </div>
 
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
@@ -2465,16 +2678,43 @@ export default function InvoicesPage() {
                                             <div className="space-y-3">
                                                 <div>
                                                     <p className="text-[11px] font-bold text-gray-400 uppercase">Proveedor</p>
-                                                    <p className="text-lg font-black text-[#254153]">{selectedInvoice.Proveedor || "N/A"}</p>
+                                                    {isEditingDetails ? (
+                                                        <input
+                                                            type="text"
+                                                            value={editForm.Proveedor}
+                                                            onChange={(e) => setEditForm(prev => ({ ...prev, Proveedor: e.target.value }))}
+                                                            className="mt-1 w-full px-3 py-2 bg-white border border-gray-200 rounded-xl text-sm font-bold text-[#254153] focus:outline-none focus:ring-2 focus:ring-[#254153]/15 focus:border-[#254153]"
+                                                        />
+                                                    ) : (
+                                                        <p className="text-lg font-black text-[#254153]">{selectedInvoice.Proveedor || "N/A"}</p>
+                                                    )}
                                                 </div>
                                                 <div className="grid grid-cols-2 gap-4">
                                                     <div>
                                                         <p className="text-[11px] font-bold text-gray-400 uppercase">NIT</p>
-                                                        <p className="font-bold text-gray-600">{selectedInvoice.Nit || "N/A"}</p>
+                                                        {isEditingDetails ? (
+                                                            <input
+                                                                type="text"
+                                                                value={editForm.Nit}
+                                                                onChange={(e) => setEditForm(prev => ({ ...prev, Nit: e.target.value }))}
+                                                                className="mt-1 w-full px-3 py-2 bg-white border border-gray-200 rounded-xl text-sm font-bold text-[#254153] focus:outline-none focus:ring-2 focus:ring-[#254153]/15 focus:border-[#254153]"
+                                                            />
+                                                        ) : (
+                                                            <p className="font-bold text-gray-600">{selectedInvoice.Nit || "N/A"}</p>
+                                                        )}
                                                     </div>
                                                     <div>
                                                         <p className="text-[11px] font-bold text-gray-400 uppercase">Consecutivo</p>
-                                                        <p className="font-bold text-gray-600">{selectedInvoice.Consecutivo || ""}</p>
+                                                        {isEditingDetails ? (
+                                                            <input
+                                                                type="text"
+                                                                value={editForm.Consecutivo}
+                                                                onChange={(e) => setEditForm(prev => ({ ...prev, Consecutivo: e.target.value }))}
+                                                                className="mt-1 w-full px-3 py-2 bg-white border border-gray-200 rounded-xl text-sm font-bold text-[#254153] focus:outline-none focus:ring-2 focus:ring-[#254153]/15 focus:border-[#254153]"
+                                                            />
+                                                        ) : (
+                                                            <p className="font-bold text-gray-600">{selectedInvoice.Consecutivo || ""}</p>
+                                                        )}
                                                     </div>
                                                 </div>
                                             </div>
@@ -2485,7 +2725,17 @@ export default function InvoicesPage() {
                                             <div className="grid grid-cols-2 gap-4">
                                                 <div>
                                                     <p className="text-[11px] font-bold text-gray-400 uppercase">Valor Total</p>
-                                                    <p className="text-xl font-black text-[#254153]">{formatCurrency(selectedInvoice.Monto)}</p>
+                                                    {isEditingDetails ? (
+                                                        <input
+                                                            type="number"
+                                                            step="any"
+                                                            value={editForm.Valor_total}
+                                                            onChange={(e) => setEditForm(prev => ({ ...prev, Valor_total: e.target.value }))}
+                                                            className="mt-1 w-full px-3 py-2 bg-white border border-gray-200 rounded-xl text-sm font-bold text-[#254153] focus:outline-none focus:ring-2 focus:ring-[#254153]/15 focus:border-[#254153]"
+                                                        />
+                                                    ) : (
+                                                        <p className="text-xl font-black text-[#254153]">{formatCurrency(selectedInvoice.Monto)}</p>
+                                                    )}
                                                 </div>
                                                 <div>
                                                     <p className="text-[11px] font-bold text-gray-400 uppercase">Fecha Registro</p>
@@ -2499,17 +2749,101 @@ export default function InvoicesPage() {
                                                 </div>
                                                 <div>
                                                     <p className="text-[11px] font-bold text-gray-400 uppercase">Anticipo / Tarjeta</p>
-                                                    <div className="mt-1">
-                                                        {renderAnticipoBadge(selectedInvoice.tiene_anticipo)}
-                                                    </div>
+                                                    {isEditingDetails ? (
+                                                        <select
+                                                            value={editForm.tiene_anticipo}
+                                                            onChange={(e) => setEditForm(prev => ({ ...prev, tiene_anticipo: e.target.value }))}
+                                                            className="mt-1 w-full px-3 py-2 bg-white border border-gray-200 rounded-xl text-xs font-bold text-[#254153] focus:outline-none focus:ring-2 focus:ring-[#254153]/15 focus:border-[#254153]"
+                                                        >
+                                                            <option value="Sin anticipo">Sin anticipo</option>
+                                                            <option value="Con anticipo">Con anticipo</option>
+                                                            <option value="Compra con tarjeta">Compra con Tarjeta</option>
+                                                        </select>
+                                                    ) : (
+                                                        <div className="mt-1">
+                                                            {renderAnticipoBadge(selectedInvoice.tiene_anticipo)}
+                                                        </div>
+                                                    )}
                                                 </div>
                                             </div>
                                         </div>
 
                                         <div className="bg-gray-50/50 p-6 rounded-[24px] border border-gray-100 space-y-4">
-                                            <h4 className="text-[11px] font-black text-gray-400 uppercase tracking-[2px]">Centro de Costos y Cuenta</h4>
+                                            <div className="flex items-center justify-between">
+                                                <h4 className="text-[11px] font-black text-gray-400 uppercase tracking-[2px]">Centro de Costos y Cuenta</h4>
+                                                {isEditingDetails && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setEditDistribuciones(prev => [...prev, { centroCosto: "", cuenta: "", valor: "" }])}
+                                                        className="h-7 px-2.5 rounded-lg bg-[#254153]/10 hover:bg-[#254153] text-[#254153] hover:text-white transition-colors text-[10px] font-black uppercase flex items-center gap-1 cursor-pointer"
+                                                    >
+                                                        <Plus className="h-3 w-3" /> Agregar fila
+                                                    </button>
+                                                )}
+                                            </div>
                                             <div className="bg-white p-4 rounded-xl border border-gray-100 shadow-sm">
-                                                {renderCostCenterForModal(selectedInvoice.centro_costos, selectedInvoice.tablaCostos)}
+                                                {isEditingDetails ? (
+                                                    <div className="space-y-3">
+                                                        {editDistribuciones.map((row, idx) => (
+                                                            <div key={idx} className="p-3 rounded-xl bg-gray-50 border border-gray-200 space-y-2.5 relative">
+                                                                {editDistribuciones.length > 1 && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setEditDistribuciones(prev => prev.filter((_, i) => i !== idx))}
+                                                                        className="absolute top-2.5 right-2.5 text-gray-400 hover:text-rose-500 transition-colors p-1 cursor-pointer"
+                                                                        title="Eliminar fila"
+                                                                    >
+                                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                                    </button>
+                                                                )}
+                                                                <div>
+                                                                    <label className="text-[10px] font-bold text-gray-500 uppercase block mb-1">Centro de Costo</label>
+                                                                    <SearchableSelect
+                                                                        options={getCCOptionsForEdit(row.centroCosto)}
+                                                                        value={row.centroCosto}
+                                                                        onChange={(val) =>
+                                                                            setEditDistribuciones(prev =>
+                                                                                prev.map((r, i) => i === idx ? { ...r, centroCosto: val, cuenta: "" } : r)
+                                                                            )
+                                                                        }
+                                                                        placeholder="Seleccionar centro de costo..."
+                                                                    />
+                                                                </div>
+                                                                <div>
+                                                                    <label className="text-[10px] font-bold text-gray-500 uppercase block mb-1">Cuenta</label>
+                                                                    <SearchableSelect
+                                                                        options={getCuentaOptionsForEdit(row.centroCosto, row.cuenta)}
+                                                                        value={row.cuenta}
+                                                                        onChange={(val) =>
+                                                                            setEditDistribuciones(prev =>
+                                                                                prev.map((r, i) => i === idx ? { ...r, cuenta: val } : r)
+                                                                            )
+                                                                        }
+                                                                        placeholder="Seleccionar cuenta..."
+                                                                        disabled={!row.centroCosto}
+                                                                    />
+                                                                </div>
+                                                                <div>
+                                                                    <label className="text-[10px] font-bold text-gray-500 uppercase block mb-1">Valor Asignado</label>
+                                                                    <input
+                                                                        type="number"
+                                                                        step="any"
+                                                                        value={row.valor}
+                                                                        onChange={(e) =>
+                                                                            setEditDistribuciones(prev =>
+                                                                                prev.map((r, i) => i === idx ? { ...r, valor: e.target.value } : r)
+                                                                            )
+                                                                        }
+                                                                        placeholder="Valor..."
+                                                                        className="w-full h-10 px-3 bg-white border border-gray-200 rounded-xl text-sm font-bold text-[#254153] focus:outline-none focus:ring-2 focus:ring-[#254153]/15 focus:border-[#254153]"
+                                                                    />
+                                                                </div>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                ) : (
+                                                    renderCostCenterForModal(selectedInvoice.centro_costos, selectedInvoice.tablaCostos)
+                                                )}
                                             </div>
                                         </div>
 
@@ -2517,7 +2851,7 @@ export default function InvoicesPage() {
                                         <div className="bg-gray-50/50 p-6 rounded-[24px] border border-gray-100 space-y-4">
                                             <div className="flex items-center justify-between">
                                                 <h4 className="text-[11px] font-black text-gray-400 uppercase tracking-[2px]">Observaciones</h4>
-                                                {selectedInvoice.Observaciones && (
+                                                {!isEditingDetails && selectedInvoice.Observaciones && (
                                                     <button
                                                         onClick={() => {
                                                             navigator.clipboard.writeText(selectedInvoice.Observaciones || "");
@@ -2530,10 +2864,42 @@ export default function InvoicesPage() {
                                                     </button>
                                                 )}
                                             </div>
-                                            <div className="bg-white p-4 rounded-xl border border-gray-100 shadow-sm text-sm font-medium text-gray-600 whitespace-pre-wrap max-h-32 overflow-y-auto custom-scrollbar">
-                                                {selectedInvoice.Observaciones || <span className="text-gray-400 italic font-bold">Sin observaciones</span>}
-                                            </div>
+                                            {isEditingDetails ? (
+                                                <textarea
+                                                    rows={4}
+                                                    value={editForm.Observaciones}
+                                                    onChange={(e) => setEditForm(prev => ({ ...prev, Observaciones: e.target.value }))}
+                                                    placeholder="Escribe las observaciones..."
+                                                    className="w-full p-3.5 bg-white rounded-xl border border-gray-200 text-sm font-medium text-[#254153] focus:outline-none focus:ring-2 focus:ring-[#254153]/15 focus:border-[#254153] resize-y"
+                                                />
+                                            ) : (
+                                                <div className="bg-white p-4 rounded-xl border border-gray-100 shadow-sm text-sm font-medium text-gray-600 whitespace-pre-wrap max-h-32 overflow-y-auto custom-scrollbar">
+                                                    {selectedInvoice.Observaciones || <span className="text-gray-400 italic font-bold">Sin observaciones</span>}
+                                                </div>
+                                            )}
                                         </div>
+
+                                        {isEditingDetails && role !== 'viewer' && (
+                                            <div className="flex items-center gap-3 pt-1">
+                                                <button
+                                                    type="button"
+                                                    onClick={handleSaveDetails}
+                                                    disabled={isSavingDetails}
+                                                    className="flex-1 h-12 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer disabled:opacity-50"
+                                                >
+                                                    {isSavingDetails ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+                                                    Guardar cambios
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setIsEditingDetails(false)}
+                                                    disabled={isSavingDetails}
+                                                    className="h-12 px-5 rounded-2xl bg-gray-100 hover:bg-gray-200 text-gray-600 font-bold text-sm transition-all cursor-pointer disabled:opacity-50"
+                                                >
+                                                    Cancelar
+                                                </button>
+                                            </div>
+                                        )}
 
                                         {/* Documento Adjunto */}
                                         {(selectedInvoice.documentInfo || selectedInvoice.Attachments || selectedInvoice.fp || selectedInvoice.documentos) && (
@@ -2667,9 +3033,22 @@ export default function InvoicesPage() {
                                             <div className="space-y-4">
                                                 <div>
                                                     <p className="text-[11px] font-bold text-gray-400 uppercase mb-1.5">Estado Aprobación</p>
-                                                    <span className={`inline-flex items-center px-4 py-1.5 rounded-full text-xs font-black border ${getStatusStyles(selectedInvoice.Aprobacion_Doliente)}`}>
-                                                        {selectedInvoice.Aprobacion_Doliente || "Pendiente"}
-                                                    </span>
+                                                    {isEditingDetails && role !== 'viewer' ? (
+                                                        <select
+                                                            value={editForm.Aprobacion_Doliente}
+                                                            onChange={(e) => setEditForm(prev => ({ ...prev, Aprobacion_Doliente: e.target.value }))}
+                                                            className="w-full px-3 py-2 bg-white border border-gray-200 rounded-xl text-xs font-black text-[#254153] focus:outline-none focus:ring-2 focus:ring-[#254153]/15 focus:border-[#254153]"
+                                                        >
+                                                            <option value="Por Aprobar">Por Aprobar</option>
+                                                            <option value="Pendiente">Pendiente</option>
+                                                            <option value="Aprobado">Aprobado</option>
+                                                            <option value="Rechazado">Rechazado</option>
+                                                        </select>
+                                                    ) : (
+                                                        <span className={`inline-flex items-center px-4 py-1.5 rounded-full text-xs font-black border ${getStatusStyles(selectedInvoice.Aprobacion_Doliente)}`}>
+                                                            {selectedInvoice.Aprobacion_Doliente || "Pendiente"}
+                                                        </span>
+                                                    )}
                                                 </div>
                                                 <div>
                                                     <p className="text-[11px] font-bold text-gray-400 uppercase mb-1">Responsable de Autorizar</p>
