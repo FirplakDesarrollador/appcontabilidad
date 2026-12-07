@@ -111,7 +111,7 @@ async function notificarPowerAutomate(params: {
 
 async function obtenerTokenFacture(): Promise<string> {
   const user = Deno.env.get('FACTURE_API_USER') ?? '890927404'
-  const pass = Deno.env.get('FACTURE_API_PASSWORD') ?? '|uLuG&W@SDUdQ26'
+  const pass = Deno.env.get('FACTURE_API_PASSWORD') ?? '71t!7c56g$Dyi2?'
   const loginRes = await fetch(FACTURE_AUTH_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -301,12 +301,19 @@ Deno.serve(async (req: Request) => {
         try {
           const cleanNroFactura = rawNumber.replace(/^(FAC|FE)[-_]?/i, '').trim()
 
-          // Verificar si ya existe en Registro_Facturas
-          const { data: existing } = await supabase
+          // Verificar si ya existe en Registro_Facturas (usar .in() para evitar error de parseo PostgREST con paréntesis en ldf)
+          const candidateNumbers = Array.from(new Set([ldf, rawNumber, cleanNroFactura, docNumberToSave].filter(Boolean)))
+          const { data: existingRows, error: existErr } = await supabase
             .from('Registro_Facturas')
             .select('ID, Nro_Factura')
-            .or(`Nro_Factura.eq.${ldf},Nro_Factura.eq.${rawNumber},Nro_Factura.eq.${cleanNroFactura},Nro_Factura.eq.${docNumberToSave}`)
-            .maybeSingle()
+            .in('Nro_Factura', candidateNumbers)
+            .limit(1)
+
+          if (existErr) {
+            throw new Error(`Error verificando duplicado para ${docNumberToSave}: ${existErr.message}`)
+          }
+
+          const existing = existingRows && existingRows.length > 0 ? existingRows[0] : null
 
           if (existing) {
             console.log(`[sincronizar-con-facture] Documento ${docNumberToSave} ya existe en Registro_Facturas (ID ${existing.ID}). Omitiendo.`)
@@ -452,13 +459,13 @@ Deno.serve(async (req: Request) => {
 
     // MODO AUTÓNOMO BATCH (Consulta Facture periódicamente vía pg_cron)
     const daysBack = reqBody.days ?? 60
-    const filterIsRead = reqBody.isRead !== undefined ? (reqBody.isRead === null || reqBody.isRead === 'all' ? null : String(reqBody.isRead)) : 'false'
+    const filterIsRead = reqBody.isRead !== undefined ? (reqBody.isRead === null || reqBody.isRead === 'all' ? null : String(reqBody.isRead)) : null
     const markAsRead = reqBody.markAsRead !== false
     const maxPages = reqBody.maxPages ?? 5
     const pageSize = reqBody.pageSize ?? 100
 
     const user = Deno.env.get('FACTURE_API_USER') ?? '890927404'
-    const pass = Deno.env.get('FACTURE_API_PASSWORD') ?? '|uLuG&W@SDUdQ26'
+    const pass = Deno.env.get('FACTURE_API_PASSWORD') ?? '71t!7c56g$Dyi2?'
 
     console.log(`[sincronizar-con-facture] Modo Autónomo: Autenticando en Facture (${user})...`)
     const token = await obtenerTokenFacture()
@@ -539,11 +546,18 @@ Deno.serve(async (req: Request) => {
       try {
         const cleanNroFactura = rawNumber.replace(/^(FAC|FE)[-_]?/i, '').trim()
 
-        const { data: existing } = await supabase
+        const candidateNumbers = Array.from(new Set([ldf, rawNumber, cleanNroFactura, docNumberToSave].filter(Boolean)))
+        const { data: existingRows, error: existErr } = await supabase
           .from('Registro_Facturas')
           .select('ID, Nro_Factura')
-          .or(`Nro_Factura.eq.${ldf},Nro_Factura.eq.${rawNumber},Nro_Factura.eq.${cleanNroFactura},Nro_Factura.eq.${docNumberToSave}`)
-          .maybeSingle()
+          .in('Nro_Factura', candidateNumbers)
+          .limit(1)
+
+        if (existErr) {
+          throw new Error(`Error verificando duplicado para ${docNumberToSave}: ${existErr.message}`)
+        }
+
+        const existing = existingRows && existingRows.length > 0 ? existingRows[0] : null
 
         if (existing) {
           summary.skipped++

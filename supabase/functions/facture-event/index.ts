@@ -79,7 +79,7 @@ Deno.serve(async (req: Request) => {
 
     // 2. Autenticación en Facture
     const user = Deno.env.get('FACTURE_API_USER') ?? '890927404'
-    const pass = Deno.env.get('FACTURE_API_PASSWORD') ?? '|uLuG&W@SDUdQ26'
+    const pass = Deno.env.get('FACTURE_API_PASSWORD') ?? '71t!7c56g$Dyi2?'
 
     const loginRes = await fetch('https://api.facture.co/PLColab.Identity/Auth/Login', {
       method: 'POST',
