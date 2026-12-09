@@ -1501,6 +1501,18 @@ export default function InvoicesPage() {
                                                 </div>
                                             </>
                                         )}
+                                        {Array.isArray(p.entradasMercancia) && p.entradasMercancia.length > 0 && (
+                                            <div className="mt-2 pt-2 border-t border-gray-200">
+                                                <div className="text-[10px] text-gray-500 font-bold uppercase mb-1">Entrada(s) de Mercancías (IR)</div>
+                                                <div className="flex flex-wrap gap-1.5">
+                                                    {p.entradasMercancia.map((ent: any, idxEnt: number) => (
+                                                        <span key={idxEnt} className="inline-flex items-center px-2.5 py-0.5 rounded-lg text-xs font-black bg-blue-100 text-[#254153] border border-blue-200">
+                                                            IR {ent.docNum || ent.DocNum || ent}
+                                                        </span>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
                                     </div>
                                 );
                             })}

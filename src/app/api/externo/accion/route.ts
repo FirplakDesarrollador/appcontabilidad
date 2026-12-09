@@ -3,6 +3,12 @@ import { createSapDraft } from '@/lib/sap';
 import { createClient } from '@supabase/supabase-js';
 import { obtenerCentrosCostoInvalidos } from '@/lib/validarCentrosCosto';
 import { validarObservacionRechazo } from '@/lib/validarObservacionRechazo';
+import {
+    esCuentaPuenteProveedores,
+    tieneCuentaPuenteProveedores,
+    normalizarEntradasMercancia,
+    anexarIRaObservaciones
+} from '@/lib/cuentaPuente';
 
 const supabase = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -13,7 +19,7 @@ export const maxDuration = 120; // Permitir hasta 2 minutos para procesamiento d
 
 export async function POST(req: NextRequest) {
     try {
-        const { itemId, action, observaciones, distribuciones, anticipo, valor, nit, nroFactura, listName = 'Registro_de_Facturas' } = await req.json();
+        const { itemId, action, observaciones, distribuciones, entradasMercancia, anticipo, valor, nit, nroFactura, listName = 'Registro_de_Facturas' } = await req.json();
 
         if (!itemId || !action) {
             return NextResponse.json({ error: 'Missing itemId or action' }, { status: 400 });
@@ -76,13 +82,28 @@ export async function POST(req: NextRequest) {
             }
         }
 
+        // Validar Entrada de Mercancías (IR) obligatoria cuando se usa Cuenta Puente Proveedores (NAL o EXT)
+        const entradasNormalizadas = normalizarEntradasMercancia(entradasMercancia);
+        if (action === 'Aprobado' && !isDocSoporteEarly && tieneCuentaPuenteProveedores(distribuciones) && entradasNormalizadas.length === 0) {
+            return NextResponse.json({
+                error: 'Debes seleccionar o ingresar al menos un número de Entrada de Mercancías (IR) cuando usas Cuenta Puente Proveedores.'
+            }, { status: 400 });
+        }
+
+        const observacionesFinales = (action === 'Aprobado' && !isDocSoporteEarly && entradasNormalizadas.length > 0)
+            ? anexarIRaObservaciones(observaciones, entradasNormalizadas)
+            : observaciones;
+
         // Update the Item AND Fetch current fields for SAP
         let jsonDist = "";
         if (distribuciones && Array.isArray(distribuciones) && distribuciones.length > 0) {
             const centroCostosArray = distribuciones.map((d: any) => ({
                 centroCosto: d.centroCosto || d.centroCostos || "",
                 cuenta: d.cuenta || "",
-                valor: d.valor ? String(d.valor) : "0"
+                valor: d.valor ? String(d.valor) : "0",
+                ...(esCuentaPuenteProveedores(d.cuenta) && entradasNormalizadas.length > 0
+                    ? { entradasMercancia: entradasNormalizadas }
+                    : {})
             }));
             jsonDist = JSON.stringify(centroCostosArray);
         }
@@ -193,8 +214,8 @@ export async function POST(req: NextRequest) {
                 if (cleanValor !== null) {
                     supabaseUpdate.Valor_total = cleanValor;
                 }
-                if (observaciones) {
-                    supabaseUpdate.Observaciones = observaciones;
+                if (observacionesFinales) {
+                    supabaseUpdate.Observaciones = observacionesFinales;
                 }
                 if (anticipo) {
                     supabaseUpdate.tiene_anticipo = anticipo;
@@ -237,7 +258,7 @@ export async function POST(req: NextRequest) {
                             total: cleanValor !== null ? cleanValor : (valor || "0"),
                             distribuciones: distribuciones || [],
                             anticipo: anticipo === 'Con anticipo' ? 't' : 'f',
-                            observations: observaciones || 'Aprobado vía portal externo',
+                            observations: observacionesFinales || 'Aprobado vía portal externo',
                             nroFactura: nroFactura || itemId,
                             itemId: String(itemId),
                             consecutivo: consecutivoReal,
@@ -274,7 +295,7 @@ export async function POST(req: NextRequest) {
                             nit: nit || "",
                             responsable_aprobacion: responsableNombre,
                             estado_aprobacion: action === 'Aprobado' ? "Aprobada" : "Rechazada",
-                            observaciones: observaciones || (action === 'Aprobado' ? 'Aprobado vía portal externo' : 'Rechazado vía portal externo')
+                            observaciones: observacionesFinales || (action === 'Aprobado' ? 'Aprobado vía portal externo' : 'Rechazado vía portal externo')
                         });
                     } catch (notifyErr) {
                         console.error('Failed to send approval notification:', notifyErr);
@@ -285,7 +306,7 @@ export async function POST(req: NextRequest) {
                 (async () => {
                     try {
                         const { triggerFactureEventForInvoice } = await import('@/lib/facture');
-                        return await triggerFactureEventForInvoice(itemId, action, { observaciones });
+                        return await triggerFactureEventForInvoice(itemId, action, { observaciones: observacionesFinales });
                     } catch (factureErr: any) {
                         console.error('Failed to trigger Facture event:', factureErr);
                         return { success: false, error: factureErr?.message };

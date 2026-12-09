@@ -22,13 +22,21 @@ import {
     Download,
     Upload,
     X,
-    Home
+    Home,
+    Package,
+    RefreshCw,
+    Search
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { SearchableSelect } from "@/components/ui/SearchableSelect";
 import { PdfViewerWithZoom } from "@/components/ui/PdfViewerWithZoom";
 import * as XLSX from "xlsx";
 import { validarObservacionRechazo, esObservacionPorDefecto } from "@/lib/validarObservacionRechazo";
+import {
+    tieneCuentaPuenteProveedores,
+    normalizarEntradasMercancia,
+    type EntradaMercanciaSeleccionada
+} from "@/lib/cuentaPuente";
 
 
 interface InvoiceData {
@@ -123,6 +131,19 @@ export default function PublicApprovalPage() {
     const [sapBpLoading, setSapBpLoading] = useState(false);
     const [sapBpFound, setSapBpFound] = useState<boolean | null>(null);
 
+    // Entradas de Mercancías (IR) — requerido para Cuenta Puente Proveedores (NAL / EXT)
+    const [entradasMercancia, setEntradasMercancia] = useState<EntradaMercanciaSeleccionada[]>([]);
+    const [sapEntradasList, setSapEntradasList] = useState<EntradaMercanciaSeleccionada[]>([]);
+    const [sapEntradasLoading, setSapEntradasLoading] = useState(false);
+    const [sapEntradasLoadedNit, setSapEntradasLoadedNit] = useState<string | null>(null);
+    const [sapEntradasError, setSapEntradasError] = useState<string | null>(null);
+    const [irSearchQuery, setIrSearchQuery] = useState("");
+    const [manualIrInput, setManualIrInput] = useState("");
+    const [entradasError, setEntradasError] = useState<string | null>(null);
+    const entradasSectionRef = useRef<HTMLDivElement>(null);
+
+    const requiereEntradaMercancia = tieneCuentaPuenteProveedores(distribuciones);
+
     const fileInputRef = useRef<HTMLInputElement>(null);
     const [isUploadingExcel, setIsUploadingExcel] = useState(false);
     
@@ -160,6 +181,33 @@ export default function PublicApprovalPage() {
             handlePreview();
         }
     }, [invoice]);
+
+    const fetchSapEntradas = async (nitToFetch: string) => {
+        if (!nitToFetch) return;
+        setSapEntradasLoading(true);
+        setSapEntradasError(null);
+        try {
+            const res = await fetch(`/api/externo/sap-entradas?nit=${encodeURIComponent(nitToFetch)}`);
+            const data = await res.json();
+            if (!res.ok || data.success === false) {
+                throw new Error(data.error || "No se pudieron consultar las entradas abiertas en SAP");
+            }
+            setSapEntradasList(normalizarEntradasMercancia(data.entradas || []));
+            setSapEntradasLoadedNit(nitToFetch);
+        } catch (err: any) {
+            console.error("Error fetching SAP entradas:", err);
+            setSapEntradasError(err?.message || "No se pudo conectar con SAP para listar entradas abiertas.");
+            setSapEntradasLoadedNit(nitToFetch);
+        } finally {
+            setSapEntradasLoading(false);
+        }
+    };
+
+    useEffect(() => {
+        if (requiereEntradaMercancia && !isReadOnly && invoice?.nit && sapEntradasLoadedNit !== invoice.nit && !sapEntradasLoading) {
+            fetchSapEntradas(invoice.nit);
+        }
+    }, [requiereEntradaMercancia, isReadOnly, invoice?.nit, sapEntradasLoadedNit, sapEntradasLoading]);
 
     // Search users effect
     useEffect(() => {
@@ -356,6 +404,10 @@ export default function PublicApprovalPage() {
                             }
                         }
                         setDistribuciones(normalized);
+                        const savedEntradas = parsed.flatMap((d: any) => normalizarEntradasMercancia(d?.entradasMercancia));
+                        if (savedEntradas.length > 0) {
+                            setEntradasMercancia(normalizarEntradasMercancia(savedEntradas));
+                        }
                     }
                 } catch (e) {
                     console.error("Error parsing distributions:", e);
@@ -563,6 +615,18 @@ export default function PublicApprovalPage() {
                     alert(`Los siguientes centros de costos no existen en el catálogo. Selecciónalos del desplegable:\n\n- ${Array.from(new Set(ccInvalidos)).join('\n- ')}`);
                     return;
                 }
+
+                // Si seleccionó Cuenta Puente Proveedores (NAL o EXT), exigir al menos una Entrada de Mercancías (IR)
+                if (tieneCuentaPuenteProveedores(distribuciones) && entradasMercancia.length === 0) {
+                    const msg = "Debes seleccionar o ingresar al menos un número de Entrada de Mercancías (IR) cuando usas Cuenta Puente Proveedores.";
+                    setEntradasError(msg);
+                    setTimeout(() => {
+                        entradasSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }, 50);
+                    alert(msg);
+                    return;
+                }
+                setEntradasError(null);
             }
 
             setActionLoading(action);
@@ -574,6 +638,7 @@ export default function PublicApprovalPage() {
                     action,
                     observaciones,
                     distribuciones,
+                    entradasMercancia: tieneCuentaPuenteProveedores(distribuciones) ? entradasMercancia : [],
                     anticipo,
                     valor: editableTotal,
                     nit: invoice?.nit,
@@ -1244,6 +1309,236 @@ export default function PublicApprovalPage() {
                                                         </div>
                                                     ))}
                                                 </div>
+
+                                                <AnimatePresence>
+                                                    {requiereEntradaMercancia && (
+                                                        <motion.div
+                                                            ref={entradasSectionRef}
+                                                            initial={{ opacity: 0, y: -8 }}
+                                                            animate={{ opacity: 1, y: 0 }}
+                                                            exit={{ opacity: 0, y: -8 }}
+                                                            className={`p-5 rounded-2xl border-2 space-y-4 transition-all ${
+                                                                entradasError
+                                                                    ? 'bg-red-50/40 border-red-300'
+                                                                    : 'bg-blue-50/40 border-blue-200/80'
+                                                            }`}
+                                                        >
+                                                            <div className="flex flex-wrap items-start justify-between gap-3">
+                                                                <div className="flex items-start gap-2.5">
+                                                                    <div className="h-9 w-9 rounded-xl bg-[#254153] text-white flex items-center justify-center shrink-0 mt-0.5">
+                                                                        <Package className="h-4 w-4" />
+                                                                    </div>
+                                                                    <div>
+                                                                        <div className="flex items-center gap-2 flex-wrap">
+                                                                            <h4 className="text-sm font-black text-[#254153]">
+                                                                                Entrada de Mercancías (IR)
+                                                                            </h4>
+                                                                            <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                                                                                Obligatorio
+                                                                            </span>
+                                                                        </div>
+                                                                        <p className="text-xs text-gray-600 font-medium mt-0.5">
+                                                                            Selecciona la(s) entrada(s) de mercancías abierta(s) en SAP o ingresa el número de IR.
+                                                                        </p>
+                                                                    </div>
+                                                                </div>
+                                                                {!isReadOnly && invoice?.nit && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => fetchSapEntradas(invoice.nit)}
+                                                                        disabled={sapEntradasLoading}
+                                                                        className="h-8 px-3 rounded-xl bg-white border border-blue-200 text-[#254153] hover:bg-blue-50 text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                                                                    >
+                                                                        <RefreshCw className={`h-3.5 w-3.5 ${sapEntradasLoading ? 'animate-spin' : ''}`} />
+                                                                        Actualizar SAP
+                                                                    </button>
+                                                                )}
+                                                            </div>
+
+                                                            {/* Entradas seleccionadas */}
+                                                            {entradasMercancia.length > 0 && (
+                                                                <div className="flex flex-wrap gap-2">
+                                                                    {entradasMercancia.map((ent) => (
+                                                                        <div
+                                                                            key={ent.docNum}
+                                                                            className="inline-flex items-center gap-2 bg-[#254153] text-white px-3 py-1.5 rounded-xl text-xs font-bold shadow-xs"
+                                                                        >
+                                                                            <span>IR {ent.docNum}</span>
+                                                                            {ent.docTotal !== undefined && ent.docTotal > 0 && (
+                                                                                <span className="text-blue-200 font-semibold">
+                                                                                    ({new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(ent.docTotal)})
+                                                                                </span>
+                                                                            )}
+                                                                            {ent.manual && (
+                                                                                <span className="text-[10px] bg-white/15 px-1.5 py-0.5 rounded-md">Manual</span>
+                                                                            )}
+                                                                            {!isReadOnly && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => setEntradasMercancia(prev => prev.filter(e => e.docNum !== ent.docNum))}
+                                                                                    className="hover:text-rose-300 transition-colors ml-0.5"
+                                                                                    title="Quitar IR"
+                                                                                >
+                                                                                    <X className="h-3.5 w-3.5" />
+                                                                                </button>
+                                                                            )}
+                                                                        </div>
+                                                                    ))}
+                                                                </div>
+                                                            )}
+
+                                                            {/* Selector en vivo de entradas abiertas en SAP */}
+                                                            {!isReadOnly && (
+                                                                <div className="space-y-3">
+                                                                    {sapEntradasLoading ? (
+                                                                        <div className="flex items-center gap-2 text-xs font-bold text-[#254153] bg-white p-3.5 rounded-xl border border-blue-100">
+                                                                            <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+                                                                            Consultando entradas de mercancías abiertas en SAP para este proveedor...
+                                                                        </div>
+                                                                    ) : sapEntradasError ? (
+                                                                        <div className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 p-3 rounded-xl">
+                                                                            {sapEntradasError} Puedes ingresar el número de IR manualmente abajo.
+                                                                        </div>
+                                                                    ) : sapEntradasList.length > 0 ? (
+                                                                        <div className="space-y-2">
+                                                                            <div className="relative">
+                                                                                <Search className="h-3.5 w-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                                                                                <input
+                                                                                    type="text"
+                                                                                    value={irSearchQuery}
+                                                                                    onChange={(e) => setIrSearchQuery(e.target.value)}
+                                                                                    placeholder="Buscar por número IR, referencia de factura o comentario..."
+                                                                                    className="w-full pl-9 pr-3 py-2 bg-white border border-gray-200 rounded-xl text-xs font-medium text-gray-800 focus:outline-none focus:border-[#254153] focus:ring-2 focus:ring-[#254153]/10"
+                                                                                />
+                                                                            </div>
+                                                                            <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1 custom-scrollbar">
+                                                                                {sapEntradasList
+                                                                                    .filter((ent) => {
+                                                                                        if (!irSearchQuery.trim()) return true;
+                                                                                        const q = irSearchQuery.toLowerCase();
+                                                                                        return (
+                                                                                            ent.docNum.toLowerCase().includes(q) ||
+                                                                                            (ent.numAtCard || '').toLowerCase().includes(q) ||
+                                                                                            (ent.comments || '').toLowerCase().includes(q)
+                                                                                        );
+                                                                                    })
+                                                                                    .map((ent) => {
+                                                                                        const isSelected = entradasMercancia.some(e => e.docNum === ent.docNum);
+                                                                                        const cleanInvNum = String(invoice?.nroFactura || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+                                                                                        const cleanRef = String(ent.numAtCard || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+                                                                                        const matchesInvoice = Boolean(cleanInvNum && cleanRef && (cleanRef === cleanInvNum || cleanRef.includes(cleanInvNum) || cleanInvNum.includes(cleanRef)));
+                                                                                        return (
+                                                                                            <button
+                                                                                                key={ent.docNum}
+                                                                                                type="button"
+                                                                                                onClick={() => {
+                                                                                                    setEntradasError(null);
+                                                                                                    setEntradasMercancia(prev =>
+                                                                                                        isSelected
+                                                                                                            ? prev.filter(e => e.docNum !== ent.docNum)
+                                                                                                            : [...prev, ent]
+                                                                                                    );
+                                                                                                }}
+                                                                                                className={`w-full text-left p-3 rounded-xl border transition-all flex items-center justify-between gap-3 ${
+                                                                                                    isSelected
+                                                                                                        ? 'bg-[#254153]/10 border-[#254153] shadow-xs'
+                                                                                                        : 'bg-white border-gray-200 hover:border-blue-300 hover:bg-blue-50/30'
+                                                                                                }`}
+                                                                                            >
+                                                                                                <div className="min-w-0 flex-1">
+                                                                                                    <div className="flex items-center gap-2 flex-wrap">
+                                                                                                        <span className="text-xs font-black text-[#254153]">IR {ent.docNum}</span>
+                                                                                                        {ent.numAtCard && (
+                                                                                                            <span className="text-[11px] font-bold text-gray-600">
+                                                                                                                Ref: {ent.numAtCard}
+                                                                                                            </span>
+                                                                                                        )}
+                                                                                                        {matchesInvoice && (
+                                                                                                            <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 border border-emerald-200">
+                                                                                                                Coincide factura
+                                                                                                            </span>
+                                                                                                        )}
+                                                                                                    </div>
+                                                                                                    <div className="text-[11px] text-gray-500 mt-0.5 truncate">
+                                                                                                        {ent.docDate || 'Sin fecha'}{ent.comments ? ` · ${ent.comments}` : ''}
+                                                                                                    </div>
+                                                                                                </div>
+                                                                                                <div className="text-right shrink-0">
+                                                                                                    <div className="text-xs font-black text-[#254153]">
+                                                                                                        {new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(ent.docTotal || 0)}
+                                                                                                    </div>
+                                                                                                    {ent.subtotal !== undefined && (
+                                                                                                        <div className="text-[10px] font-semibold text-gray-400">
+                                                                                                            Sub: {new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(ent.subtotal)}
+                                                                                                        </div>
+                                                                                                    )}
+                                                                                                </div>
+                                                                                            </button>
+                                                                                        );
+                                                                                    })}
+                                                                            </div>
+                                                                        </div>
+                                                                    ) : (
+                                                                        <div className="text-xs font-medium text-gray-600 bg-white border border-gray-200 p-3 rounded-xl">
+                                                                            No se encontraron entradas de mercancías abiertas en SAP para este proveedor. Ingresa el número de IR manualmente abajo.
+                                                                        </div>
+                                                                    )}
+
+                                                                    {/* Entrada manual de respaldo */}
+                                                                    <div className="flex items-center gap-2 pt-1">
+                                                                        <input
+                                                                            type="text"
+                                                                            value={manualIrInput}
+                                                                            onChange={(e) => setManualIrInput(e.target.value)}
+                                                                            onKeyDown={(e) => {
+                                                                                if (e.key === 'Enter') {
+                                                                                    e.preventDefault();
+                                                                                    const cleaned = manualIrInput.replace(/^IR\s*/i, '').trim();
+                                                                                    if (!cleaned) return;
+                                                                                    setEntradasError(null);
+                                                                                    setEntradasMercancia(prev =>
+                                                                                        prev.some(item => item.docNum === cleaned)
+                                                                                            ? prev
+                                                                                            : [...prev, { docNum: cleaned, manual: true }]
+                                                                                    );
+                                                                                    setManualIrInput("");
+                                                                                }
+                                                                            }}
+                                                                            placeholder="¿No aparece? Escribe el número de IR (ej. 46923)..."
+                                                                            className="flex-1 px-3 py-2 bg-white border border-gray-200 rounded-xl text-xs font-bold text-[#254153] focus:outline-none focus:border-[#254153] focus:ring-2 focus:ring-[#254153]/10"
+                                                                            disabled={!!actionLoading}
+                                                                        />
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => {
+                                                                                const cleaned = manualIrInput.replace(/^IR\s*/i, '').trim();
+                                                                                if (!cleaned) return;
+                                                                                setEntradasError(null);
+                                                                                setEntradasMercancia(prev =>
+                                                                                    prev.some(item => item.docNum === cleaned)
+                                                                                        ? prev
+                                                                                        : [...prev, { docNum: cleaned, manual: true }]
+                                                                                );
+                                                                                setManualIrInput("");
+                                                                            }}
+                                                                            disabled={!manualIrInput.trim() || !!actionLoading}
+                                                                            className="h-9 px-3.5 rounded-xl bg-[#254153] hover:bg-[#1a2e3b] text-white text-xs font-bold transition-colors disabled:opacity-40"
+                                                                        >
+                                                                            Agregar IR
+                                                                        </button>
+                                                                    </div>
+                                                                </div>
+                                                            )}
+
+                                                            {entradasError && (
+                                                                <p className="text-xs font-bold text-red-600 flex items-center gap-1.5">
+                                                                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                                                                    {entradasError}
+                                                                </p>
+                                                            )}
+                                                        </motion.div>
+                                                    )}
+                                                </AnimatePresence>
 
                                                 <div className="bg-[#254153]/5 p-5 rounded-2xl border border-gray-100">
                                                     <div className="flex justify-between items-center text-sm">

@@ -604,3 +604,147 @@ export async function createSapDraft(payload: SapDraftPayload) {
         }
     }
 }
+
+
+export interface SapOpenGoodsReceipt {
+    docEntry: number;
+    docNum: string;
+    docDate: string;
+    cardCode: string;
+    cardName: string;
+    numAtCard: string;
+    docTotal: number;
+    vatSum: number;
+    subtotal: number;
+    docCurrency: string;
+    comments: string;
+}
+
+/**
+ * Consulta las Entradas de Mercancías abiertas (PurchaseDeliveryNotes / GRPO)
+ * en SAP Business One para todos los CardCodes de proveedor asociados a un NIT.
+ */
+export async function getOpenGoodsReceiptsByNit(nit: string): Promise<{
+    entradas: SapOpenGoodsReceipt[];
+    cardCodes: string[];
+}> {
+    if (!nit || !nit.trim()) {
+        return { entradas: [], cardCodes: [] };
+    }
+
+    const loginUrl = process.env.SAP_API_URL || "https://200.7.96.194:50000/b1s/v1/Login";
+    const baseUrl = loginUrl.replace('/Login', '');
+
+    let password = (process.env.SAP_PASSWORD || "2023Fir#.*").trim();
+    if (password === "2023Fir" || password === '"2023Fir') {
+        password = "2023Fir#.*";
+    }
+
+    const loginRes = await sapRequestWithRetry(loginUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            CompanyDB: (process.env.SAP_COMPANY_DB || "Firplak_SA").trim(),
+            Password: password,
+            UserName: (process.env.SAP_USERNAME || "manager").trim(),
+            Language: 23,
+        }),
+    });
+
+    if (loginRes.status !== 200) {
+        throw new Error(`No se pudo autenticar en SAP (${loginRes.status})`);
+    }
+
+    const setCookies = loginRes.headers['set-cookie'];
+    const cookieHeader = Array.isArray(setCookies)
+        ? setCookies.map((c: string) => c.split(';')[0]).join('; ')
+        : (loginRes.data?.SessionId ? `B1SESSION=${loginRes.data.SessionId}` : '');
+
+    const authHeaders: Record<string, string> = {
+        Cookie: cookieHeader,
+        Prefer: 'odata.maxpagesize=100',
+    };
+
+    try {
+        const { nitFilter, allowedNumericNits } = construirVariantesNit(nit);
+        if (!nitFilter || nitFilter === '()') {
+            return { entradas: [], cardCodes: [] };
+        }
+
+        const bpUrl = `${baseUrl}/BusinessPartners?$filter=CardType eq 'cSupplier' and ${nitFilter}&$select=CardCode,CardName,FederalTaxID,Valid`;
+        const bpRes = await sapRequestWithRetry(encodeURI(bpUrl), {
+            method: 'GET',
+            headers: authHeaders,
+        });
+
+        if (bpRes.status !== 200) {
+            throw new Error(`Error consultando proveedor en SAP (${bpRes.status})`);
+        }
+
+        const bps: SapBusinessPartner[] = bpRes.data?.value || [];
+        const matchedCardCodes = Array.from(
+            new Set(
+                bps
+                    .filter((bp) => {
+                        const fedNum = String(bp.FederalTaxID || '').replace(/\D/g, '');
+                        const codeNum = String(bp.CardCode || '').split('-')[0].replace(/\D/g, '');
+                        return (
+                            allowedNumericNits.has(fedNum) ||
+                            allowedNumericNits.has(codeNum) ||
+                            !fedNum
+                        );
+                    })
+                    .map((bp) => String(bp.CardCode || '').trim())
+                    .filter(Boolean)
+            )
+        );
+
+        if (matchedCardCodes.length === 0) {
+            return { entradas: [], cardCodes: [] };
+        }
+
+        const cardCodeFilter = matchedCardCodes
+            .map((cc) => `CardCode eq '${cc.replace(/'/g, "''")}'`)
+            .join(' or ');
+
+        const pdnUrl = `${baseUrl}/PurchaseDeliveryNotes?$filter=DocumentStatus eq 'bost_Open' and (${cardCodeFilter})&$orderby=DocDate desc,DocEntry desc&$top=50&$select=DocEntry,DocNum,DocDate,CardCode,CardName,NumAtCard,DocTotal,VatSum,DocCurrency,Comments`;
+        const pdnRes = await sapRequestWithRetry(encodeURI(pdnUrl), {
+            method: 'GET',
+            headers: authHeaders,
+        });
+
+        if (pdnRes.status !== 200) {
+            throw new Error(`Error consultando entradas de mercancías en SAP (${pdnRes.status})`);
+        }
+
+        const rawList: any[] = pdnRes.data?.value || [];
+        const entradas: SapOpenGoodsReceipt[] = rawList.map((d) => {
+            const docTotal = Number(d.DocTotal) || 0;
+            const vatSum = Number(d.VatSum) || 0;
+            return {
+                docEntry: Number(d.DocEntry),
+                docNum: String(d.DocNum ?? d.DocEntry ?? ''),
+                docDate: String(d.DocDate || '').split('T')[0],
+                cardCode: String(d.CardCode || ''),
+                cardName: String(d.CardName || ''),
+                numAtCard: String(d.NumAtCard || ''),
+                docTotal,
+                vatSum,
+                subtotal: Math.round((docTotal - vatSum) * 100) / 100,
+                docCurrency: String(d.DocCurrency || '$'),
+                comments: String(d.Comments || ''),
+            };
+        });
+
+        return { entradas, cardCodes: matchedCardCodes };
+    } finally {
+        try {
+            await sapRequest(`${baseUrl}/Logout`, {
+                method: 'POST',
+                headers: authHeaders,
+            });
+        } catch {
+            // non-critical
+        }
+    }
+}
