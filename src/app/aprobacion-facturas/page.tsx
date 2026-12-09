@@ -1069,19 +1069,30 @@ export default function InvoicesPage() {
     const fetchAutoAccountingProviders = async (search = "", onlyActive = false) => {
         setLoadingAutoAccounting(true);
         try {
-            const params = new URLSearchParams();
-            if (search.trim()) params.set('search', search.trim());
-            if (onlyActive) params.set('onlyActive', 'true');
-            const res = await fetch(`/api/proveedores/contabilizacion-automatica?${params.toString()}`);
-            const data = await res.json();
-            if (data.missingColumn) {
-                setAutoAccountingMissingCol(true);
-                setAutoAccountingProviders([]);
-                return;
+            let query = supabase
+                .from('proveedores')
+                .select('id, razon_social, numero_identificacion, contabilizacion_automatica')
+                .order('contabilizacion_automatica', { ascending: false })
+                .order('razon_social', { ascending: true });
+
+            if (search.trim()) {
+                query = query.or(`razon_social.ilike.%${search.trim()}%,numero_identificacion.ilike.%${search.trim()}%`);
+            }
+            if (onlyActive) {
+                query = query.eq('contabilizacion_automatica', true);
+            }
+
+            const { data, error } = await query.limit(500);
+            if (error) {
+                if (error.code === '42703' || String(error.message || '').includes('contabilizacion_automatica')) {
+                    setAutoAccountingMissingCol(true);
+                    setAutoAccountingProviders([]);
+                    return;
+                }
+                throw error;
             }
             setAutoAccountingMissingCol(false);
-            if (!res.ok) throw new Error(data.error || 'Error consultando proveedores');
-            setAutoAccountingProviders(data.providers || []);
+            setAutoAccountingProviders(data || []);
         } catch (err) {
             console.error('Error fetching auto-accounting providers:', err);
         } finally {
@@ -1105,13 +1116,11 @@ export default function InvoicesPage() {
             prev.map(p => p.id === id ? { ...p, contabilizacion_automatica: newValue } : p)
         );
         try {
-            const res = await fetch('/api/proveedores/contabilizacion-automatica', {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ id, contabilizacion_automatica: newValue }),
-            });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || 'Error actualizando proveedor');
+            const { error } = await supabase
+                .from('proveedores')
+                .update({ contabilizacion_automatica: newValue })
+                .eq('id', id);
+            if (error) throw error;
         } catch (err: any) {
             console.error('Error updating contabilizacion_automatica:', err);
             setAutoAccountingProviders(prev =>

@@ -63,7 +63,7 @@ export async function PATCH(req: NextRequest) {
             .update({ contabilizacion_automatica })
             .eq('id', id)
             .select('id, razon_social, numero_identificacion, contabilizacion_automatica')
-            .single();
+            .maybeSingle();
 
         if (error) {
             if (error.code === '42703' || String(error.message || '').includes('contabilizacion_automatica')) {
