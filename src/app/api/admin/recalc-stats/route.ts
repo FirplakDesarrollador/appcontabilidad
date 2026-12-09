@@ -81,10 +81,12 @@ export async function GET(req: Request) {
                 q.eq('DigitadoPor', 'Duvan Esteban Ramirez Rua').gte('FechaProcesado', dateStr).lt('FechaProcesado', nextDateStr));
             const facturasJesus = await getCount('Registro_Facturas', q =>
                 q.eq('DigitadoPor', 'Jesús Angel Villalobos Rincon').gte('FechaProcesado', dateStr).lt('FechaProcesado', nextDateStr));
+            const facturasAutomatica = await getCount('Registro_Facturas', q =>
+                q.eq('DigitadoPor', 'Contabilización Automática').gte('FechaProcesado', dateStr).lt('FechaProcesado', nextDateStr));
             // Total facturas procesadas ese día (para detectar sin asignar)
             const facturasTotal = await getCount('Registro_Facturas', q =>
                 q.gte('FechaProcesado', dateStr).lt('FechaProcesado', nextDateStr));
-            const facturasSinAsignar = facturasTotal - facturasMateo - facturasDuvan - facturasJesus;
+            const facturasSinAsignar = facturasTotal - facturasMateo - facturasDuvan - facturasJesus - facturasAutomatica;
 
             // Documentos: usa ProcesadoPor
             const documentosMateo = await getCount('Documento_Soporte', q =>
@@ -111,28 +113,42 @@ export async function GET(req: Request) {
                 q.eq('ProcesadoPor', 'Jesús Angel Villalobos Rincon').gte('FechaProcesado', dateStr).lt('FechaProcesado', nextDateStr));
 
             const modules = [
-                { modulo: 'Aprobación de facturas', mateo: facturasMateo, duvan: facturasDuvan, jesus: facturasJesus, sinAsignar: facturasSinAsignar },
-                { modulo: 'Aprobación de documentos', mateo: documentosMateo, duvan: documentosDuvan, jesus: documentosJesus },
-                { modulo: 'Radicados de importación', mateo: radicadosMateo, duvan: radicadosDuvan, jesus: radicadosJesus },
-                { modulo: 'Facturas Viventta', mateo: viventtaMateo, duvan: viventtaDuvan, jesus: viventtaJesus },
+                { modulo: 'Aprobación de facturas', mateo: facturasMateo, duvan: facturasDuvan, jesus: facturasJesus, automatica: facturasAutomatica, sinAsignar: facturasSinAsignar },
+                { modulo: 'Aprobación de documentos', mateo: documentosMateo, duvan: documentosDuvan, jesus: documentosJesus, automatica: 0 },
+                { modulo: 'Radicados de importación', mateo: radicadosMateo, duvan: radicadosDuvan, jesus: radicadosJesus, automatica: 0 },
+                { modulo: 'Facturas Viventta', mateo: viventtaMateo, duvan: viventtaDuvan, jesus: viventtaJesus, automatica: 0 },
             ];
 
             const dateResults: any = { fecha: dateStr, modulos: [] };
 
             for (const mod of modules) {
-                const { error: updErr } = await supabaseAdmin
+                let { error: updErr } = await supabaseAdmin
                     .from('Historial_Metricas_Diarias')
                     .update({
                         procesadas_mateo: mod.mateo,
                         procesadas_duvan: mod.duvan,
                         procesadas_jesus: mod.jesus,
+                        procesadas_automatica: mod.automatica,
                     })
                     .eq('fecha', dateStr)
                     .eq('modulo', mod.modulo);
 
+                if (updErr && (updErr.code === '42703' || String(updErr.message || '').includes('procesadas_automatica'))) {
+                    const retry = await supabaseAdmin
+                        .from('Historial_Metricas_Diarias')
+                        .update({
+                            procesadas_mateo: mod.mateo,
+                            procesadas_duvan: mod.duvan,
+                            procesadas_jesus: mod.jesus,
+                        })
+                        .eq('fecha', dateStr)
+                        .eq('modulo', mod.modulo);
+                    updErr = retry.error;
+                }
+
                 dateResults.modulos.push({
                     ...mod,
-                    total: mod.mateo + mod.duvan + mod.jesus,
+                    total: mod.mateo + mod.duvan + mod.jesus + mod.automatica,
                     actualizado: !updErr,
                     error: updErr?.message
                 });
@@ -142,7 +158,8 @@ export async function GET(req: Request) {
                 mateo: modules.reduce((s, m) => s + m.mateo, 0),
                 duvan: modules.reduce((s, m) => s + m.duvan, 0),
                 jesus: modules.reduce((s, m) => s + m.jesus, 0),
-                total: modules.reduce((s, m) => s + m.mateo + m.duvan + m.jesus, 0),
+                automatica: modules.reduce((s, m) => s + m.automatica, 0),
+                total: modules.reduce((s, m) => s + m.mateo + m.duvan + m.jesus + m.automatica, 0),
                 sinAsignarFacturas: facturasSinAsignar,
             };
 

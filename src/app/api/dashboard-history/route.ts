@@ -88,7 +88,7 @@ export async function GET(req: Request) {
             aprobadasAcumuladas[accumKey] += aprobadasDia;
             row.aprobadas_acumuladas_mes = aprobadasAcumuladas[accumKey];
 
-            const totalDigitadasDia = (row.procesadas_mateo || 0) + (row.procesadas_duvan || 0) + (row.procesadas_jesus || 0);
+            const totalDigitadasDia = (row.procesadas_mateo || 0) + (row.procesadas_duvan || 0) + (row.procesadas_jesus || 0) + (row.procesadas_automatica || 0);
             if (digitadasAcumuladas[accumKey] === undefined) {
                 digitadasAcumuladas[accumKey] = 0;
             }
@@ -112,6 +112,7 @@ export async function GET(req: Request) {
                     mateo: 0,
                     duvan: 0,
                     jesus: 0,
+                    automatica: 0,
                     modulos: []
                 };
             }
@@ -127,6 +128,7 @@ export async function GET(req: Request) {
             groupedByDate[row.fecha].mateo += (row.procesadas_mateo || 0);
             groupedByDate[row.fecha].duvan += (row.procesadas_duvan || 0);
             groupedByDate[row.fecha].jesus += (row.procesadas_jesus || 0);
+            groupedByDate[row.fecha].automatica += (row.procesadas_automatica || 0);
             groupedByDate[row.fecha].modulos.push({
                 nombre: row.modulo,
                 radicadas: (row.radicadas || 0),
@@ -139,7 +141,8 @@ export async function GET(req: Request) {
                 vencidas: (row.por_aprobar_vencidas || 0),
                 mateo: (row.procesadas_mateo || 0),
                 duvan: (row.procesadas_duvan || 0),
-                jesus: (row.procesadas_jesus || 0)
+                jesus: (row.procesadas_jesus || 0),
+                automatica: (row.procesadas_automatica || 0)
             });
         });
 

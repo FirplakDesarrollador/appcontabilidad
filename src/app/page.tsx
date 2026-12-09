@@ -453,6 +453,7 @@ export default function DashboardPage() {
                                         <th scope="col" className="px-4 py-3 font-semibold text-center">Digitadas Mateo</th>
                                         <th scope="col" className="px-4 py-3 font-semibold text-center">Digitadas Duvan</th>
                                         <th scope="col" className="px-4 py-3 font-semibold text-center">Digitadas Jesus</th>
+                                        <th scope="col" className="px-4 py-3 font-semibold text-center text-emerald-700">Contabilización Automática</th>
                                         <th scope="col" className="px-4 py-3 font-semibold rounded-tr-lg">Desglose por Módulo</th>
                                     </tr>
                                 </thead>
@@ -516,7 +517,7 @@ export default function DashboardPage() {
                                                 </td>
                                                 <td className="px-4 py-3 text-center">
                                                     <span className="bg-indigo-100 text-indigo-800 font-extrabold px-2.5 py-0.5 rounded-md">
-                                                        {(day.mateo || 0) + (day.duvan || 0) + (day.jesus || 0)}
+                                                        {(day.mateo || 0) + (day.duvan || 0) + (day.jesus || 0) + (day.automatica || 0)}
                                                     </span>
                                                 </td>
                                                 <td className="px-4 py-3 text-center">
@@ -539,6 +540,11 @@ export default function DashboardPage() {
                                                         {day.jesus || 0}
                                                     </span>
                                                 </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    <span className="bg-emerald-50 text-emerald-700 font-bold px-2.5 py-0.5 rounded-md">
+                                                        {day.automatica || 0}
+                                                    </span>
+                                                </td>
                                                 <td className="px-4 py-3">
                                                     <div className="flex flex-col gap-1">
                                                         {day.modulos.map((mod: any) => (
@@ -559,7 +565,7 @@ export default function DashboardPage() {
                                                                     <span className="text-gray-300 mx-1">|</span>
                                                                     <span className="text-blue-600" title="Por Procesar">{mod.porProcesar}</span>
                                                                     <span className="text-gray-300 mx-1">|</span>
-                                                                    <span className="text-indigo-800 font-bold" title="Total Digitadas">TD: {(mod.mateo || 0) + (mod.duvan || 0) + (mod.jesus || 0)}</span>
+                                                                    <span className="text-indigo-800 font-bold" title="Total Digitadas">TD: {(mod.mateo || 0) + (mod.duvan || 0) + (mod.jesus || 0) + (mod.automatica || 0)}</span>
                                                                     <span className="text-gray-300 mx-1">|</span>
                                                                     <span className="text-indigo-900 font-bold" title="Total Digitadas (Mes)">ΣTD: {mod.digitadasAcumuladas || 0}</span>
                                                                     <span className="text-gray-300 mx-1">|</span>
@@ -568,6 +574,8 @@ export default function DashboardPage() {
                                                                     <span className="text-teal-600" title="Duvan">D: {mod.duvan || 0}</span>
                                                                     <span className="text-gray-300 mx-1">|</span>
                                                                     <span className="text-sky-600" title="Jesus">J: {mod.jesus || 0}</span>
+                                                                    <span className="text-gray-300 mx-1">|</span>
+                                                                    <span className="text-emerald-600 font-bold" title="Contabilización Automática">Auto: {mod.automatica || 0}</span>
                                                                 </span>
                                                             </div>
                                                         ))}

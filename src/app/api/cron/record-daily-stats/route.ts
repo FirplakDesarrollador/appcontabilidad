@@ -68,6 +68,7 @@ export async function GET(req: Request) {
         const facturasMateo = await getCount('Registro_Facturas', q => q.eq('DigitadoPor', 'Mateo Benavides Rios').gte('FechaProcesado', today));
         const facturasDuvan = await getCount('Registro_Facturas', q => q.eq('DigitadoPor', 'Duvan Esteban Ramirez Rua').gte('FechaProcesado', today));
         const facturasJesus = await getCount('Registro_Facturas', q => q.eq('DigitadoPor', 'Jesús Angel Villalobos Rincon').gte('FechaProcesado', today));
+        const facturasAutomatica = await getCount('Registro_Facturas', q => q.eq('DigitadoPor', 'Contabilización Automática').gte('FechaProcesado', today));
 
         // 2. Aprobación de Documentos
         const documentosPorAprobar = await getCount('Documento_Soporte', q => q.in('aprobacion_doliente', ['Por Aprobar', 'Pendiente']));
@@ -119,7 +120,8 @@ export async function GET(req: Request) {
                 por_aprobar_vencidas: facturasVencidas,
                 procesadas_mateo: facturasMateo,
                 procesadas_duvan: facturasDuvan,
-                procesadas_jesus: facturasJesus
+                procesadas_jesus: facturasJesus,
+                procesadas_automatica: facturasAutomatica
             },
             {
                 fecha: today,
@@ -131,7 +133,8 @@ export async function GET(req: Request) {
                 por_aprobar_vencidas: documentosVencidas,
                 procesadas_mateo: documentosMateo,
                 procesadas_duvan: documentosDuvan,
-                procesadas_jesus: documentosJesus
+                procesadas_jesus: documentosJesus,
+                procesadas_automatica: 0
             },
             {
                 fecha: today,
@@ -143,7 +146,8 @@ export async function GET(req: Request) {
                 por_aprobar_vencidas: radicadosVencidas,
                 procesadas_mateo: radicadosMateo,
                 procesadas_duvan: radicadosDuvan,
-                procesadas_jesus: radicadosJesus
+                procesadas_jesus: radicadosJesus,
+                procesadas_automatica: 0
             },
             {
                 fecha: today,
@@ -155,14 +159,23 @@ export async function GET(req: Request) {
                 por_aprobar_vencidas: viventtaVencidas,
                 procesadas_mateo: viventtaMateo,
                 procesadas_duvan: viventtaDuvan,
-                procesadas_jesus: viventtaJesus
+                procesadas_jesus: viventtaJesus,
+                procesadas_automatica: 0
             }
         ];
 
         // Insertar o actualizar (upsert por si se corre varias veces el mismo día, usando la restricción UNIQUE)
-        const { error: insertError } = await supabaseAdmin
+        let { error: insertError } = await supabaseAdmin
             .from('Historial_Metricas_Diarias')
             .upsert(metricsData, { onConflict: 'fecha, modulo' });
+
+        if (insertError && (insertError.code === '42703' || String(insertError.message || '').includes('procesadas_automatica'))) {
+            const fallbackMetrics = metricsData.map(({ procesadas_automatica: _omit, ...rest }) => rest);
+            const retryRes = await supabaseAdmin
+                .from('Historial_Metricas_Diarias')
+                .upsert(fallbackMetrics, { onConflict: 'fecha, modulo' });
+            insertError = retryRes.error;
+        }
 
         if (insertError) throw insertError;
 
