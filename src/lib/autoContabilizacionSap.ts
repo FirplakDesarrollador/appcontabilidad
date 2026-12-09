@@ -197,8 +197,13 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             return fallbackADraft(payload, `Proveedor con NIT ${nit} no encontrado en SAP`);
         }
 
-        // Priorizar PN sobre AC si hay varios CardCode (igual que el flujo de compras)
-        const selectedBp = bps.find((b) => String(b.CardCode).startsWith('PN')) || bps[0];
+        // Regla de negocio SAP Firplak:
+        // - Cuenta Puente Proveedores (inventario) → priorizar CardCode PN
+        // - Gastos / servicios / compras fuera de inventario → priorizar CardCode AC
+        const isCuentaPuente = tieneCuentaPuenteProveedores(distribuciones);
+        const selectedBp = isCuentaPuente
+            ? (bps.find((b) => String(b.CardCode).startsWith('PN')) || bps[0])
+            : (bps.find((b) => String(b.CardCode).startsWith('AC')) || bps[0]);
         const cardCode = String(selectedBp.CardCode);
         const cardName = String(selectedBp.CardName || proveedorName || 'N/A');
 
@@ -257,7 +262,6 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         }
 
         // 6.4 Construir DocumentLines (Cuenta Puente → Copiar de IR | Gastos/Servicios → Artículos + validación IVA)
-        const isCuentaPuente = tieneCuentaPuenteProveedores(distribuciones);
         const documentLines: any[] = [];
         const invoiceSubtotal = Number(total) || Number(datosXml?.subtotal) || 0;
 
