@@ -664,7 +664,9 @@ export default function PublicApprovalPage() {
                 const actionText = action === 'Aprobado' ? 'aprobada' : 'rechazada';
                 
                 if (action === 'Aprobado' && data.sap) {
-                    if (data.sap.success) {
+                    if (data.sap.success && data.sap.autoPosted) {
+                        setSuccessMessage(`Factura ${actionText} y contabilizada automáticamente en SAP (DocNum: ${data.sap.docNum || data.sap.invoiceId})`);
+                    } else if (data.sap.success) {
                         setSuccessMessage(`Factura ${actionText} exitosamente y borrador creado en SAP (Borrador: ${data.sap.draftId})`);
                     } else {
                         setSuccessMessage(`Factura ${actionText} en SharePoint, pero error en SAP: ${data.sap.error}`);

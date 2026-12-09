@@ -45,7 +45,7 @@ const insecureAgent = new https.Agent({ rejectUnauthorized: false });
  * Makes an HTTPS request using Node.js native https module.
  * This bypasses the fetch() TLS issues in Next.js Turbopack + Node v24.
  */
-function sapRequest(url: string, options: { method?: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; data: any; headers: any }> {
+export function sapRequest(url: string, options: { method?: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; data: any; headers: any }> {
     return new Promise((resolve, reject) => {
         const parsedUrl = new URL(url);
         const reqOptions: https.RequestOptions = {
@@ -94,7 +94,7 @@ function sapRequest(url: string, options: { method?: string; headers?: Record<st
 /**
  * sapRequest with retry logic for network errors.
  */
-async function sapRequestWithRetry(url: string, options: { method?: string; headers?: Record<string, string>; body?: string }, retries = 3, backoff = 1000) {
+export async function sapRequestWithRetry(url: string, options: { method?: string; headers?: Record<string, string>; body?: string }, retries = 3, backoff = 1000) {
     for (let i = 0; i < retries; i++) {
         try {
             return await sapRequest(url, options);

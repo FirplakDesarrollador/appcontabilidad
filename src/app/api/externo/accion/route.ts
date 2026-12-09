@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createSapDraft } from '@/lib/sap';
+import { procesarContabilizacionOSapDraft } from '@/lib/autoContabilizacionSap';
 import { createClient } from '@supabase/supabase-js';
 import { obtenerCentrosCostoInvalidos } from '@/lib/validarCentrosCosto';
 import { validarObservacionRechazo } from '@/lib/validarObservacionRechazo';
@@ -249,21 +250,50 @@ export async function POST(req: NextRequest) {
             let factureResult: any = null;
 
             const [sapSettled, _notifySettled, factureSettled] = await Promise.allSettled([
-                // 1. Borrador SAP
+                // 1. Contabilización Automática SAP o Borrador (Preliminar)
                 (action === 'Aprobado') ? (async () => {
                     try {
-                        console.log(`Externo Accion: Triggering SAP Draft for item ${itemId} (Consecutivo: ${consecutivoReal})...`);
-                        return await createSapDraft({
+                        let datosXml: any = null;
+                        try {
+                            const { data: xmlRow } = await supabase
+                                .from('Registro_Facturas')
+                                .select('datos_xml')
+                                .eq('ID', Number(itemId))
+                                .maybeSingle();
+                            datosXml = xmlRow?.datos_xml || null;
+                        } catch {
+                            // Si la columna datos_xml aún no existe, sigue normalmente hacia preliminar
+                        }
+
+                        console.log(`Externo Accion: Evaluando SAP (Auto/Draft) para item ${itemId} (Consecutivo: ${consecutivoReal})...`);
+                        const sapRes = await procesarContabilizacionOSapDraft({
                             nit: nit || "",
                             total: cleanValor !== null ? cleanValor : (valor || "0"),
                             distribuciones: distribuciones || [],
+                            entradasMercancia: entradasNormalizadas,
                             anticipo: anticipo === 'Con anticipo' ? 't' : 'f',
+                            anticipoTexto: anticipo || "",
                             observations: observacionesFinales || 'Aprobado vía portal externo',
                             nroFactura: nroFactura || itemId,
                             itemId: String(itemId),
                             consecutivo: consecutivoReal,
-                            proveedorName: proveedorReal
+                            proveedorName: proveedorReal,
+                            datosXml
                         });
+
+                        if (sapRes.success && sapRes.autoPosted) {
+                            await supabase
+                                .from('Registro_Facturas')
+                                .update({
+                                    Gestion_Contabilidad: 'Procesado',
+                                    FechaProcesado: new Date().toISOString(),
+                                    DigitadoPor: 'Contabilización Automática',
+                                    updated_at: new Date().toISOString()
+                                })
+                                .eq('ID', Number(itemId));
+                        }
+
+                        return sapRes;
                     } catch (sapErr: any) {
                         console.error('Failed to trigger SAP Draft registration:', sapErr.message);
                         try {

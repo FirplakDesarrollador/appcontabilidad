@@ -136,20 +136,124 @@ function leerMontoUbl(xml: string, tag: string): number | null {
   return isNaN(n) ? null : n
 }
 
-// Subtotal directo del XML: TaxExclusiveAmount = valor antes de IVA (ya descontados descuentos/cargos globales).
-// Fallback: LineExtensionAmount (suma de líneas).
-async function extraerSubtotalDeXml(ublUrl: string | null | undefined): Promise<number | null> {
-  if (!ublUrl) return null
+interface DatosXmlFactura {
+  fecha_emision: string | null
+  subtotal: number | null
+  iva: number | null
+  tarifas_iva: number[]
+  total_xml: number | null
+  moneda: string | null
+  orden_compra: string | null
+}
+
+function extraerFechaDeLdf(ldf?: string | null): string | null {
+  if (!ldf) return null
+  const m = String(ldf).match(/;(d{4}-d{2}-d{2});/)
+  return m ? m[1] : null
+}
+
+// Extrae fecha de emisión, subtotal, IVA, tarifas IVA, moneda, total y OC directamente del XML UBL (DIAN)
+async function extraerDatosDeXml(
+  ublUrl: string | null | undefined,
+  docData: any,
+  item: any,
+  ldf?: string | null
+): Promise<DatosXmlFactura> {
+  const fallbackFecha =
+    (item?.issueDate ? String(item.issueDate).slice(0, 10) : null) ||
+    (docData?.issueDate ? String(docData.issueDate).slice(0, 10) : null) ||
+    extraerFechaDeLdf(ldf)
+
+  const fallbackMoneda =
+    (item?.currency || docData?.currency || null) ? String(item?.currency || docData?.currency).trim().toUpperCase() : null
+
+  const base: DatosXmlFactura = {
+    fecha_emision: fallbackFecha,
+    subtotal: null,
+    iva: null,
+    tarifas_iva: [],
+    total_xml: null,
+    moneda: fallbackMoneda,
+    orden_compra: null,
+  }
+
+  if (!ublUrl) return base
   try {
     const res = await fetch(ublUrl)
-    if (!res.ok) return null
+    if (!res.ok) return base
     const xml = await res.text()
-    const v = leerMontoUbl(xml, 'TaxExclusiveAmount') ?? leerMontoUbl(xml, 'LineExtensionAmount')
-    return v != null && v > 0 ? v : null
+
+    const issueMatch = xml.match(/<(?:\w+:)?IssueDate[^>]*>\s*(\d{4}-\d{2}-\d{2})\s*<\/(?:\w+:)?IssueDate>/i)
+    if (issueMatch) base.fecha_emision = issueMatch[1]
+
+    const currMatch = xml.match(/<(?:\w+:)?DocumentCurrencyCode[^>]*>\s*([A-Z]{3})\s*<\/(?:\w+:)?DocumentCurrencyCode>/i)
+    if (currMatch) base.moneda = currMatch[1].toUpperCase()
+
+    const ocBlock = xml.match(/<(?:\w+:)?OrderReference[\s\S]*?<\/(?:\w+:)?OrderReference>/i)?.[0]
+    if (ocBlock) {
+      const ocId = ocBlock.match(/<(?:\w+:)?ID[^>]*>\s*([^<]+?)\s*<\/(?:\w+:)?ID>/i)
+      if (ocId) base.orden_compra = ocId[1].trim()
+    }
+
+    const sub = leerMontoUbl(xml, 'TaxExclusiveAmount') ?? leerMontoUbl(xml, 'LineExtensionAmount')
+    if (sub != null && sub > 0) base.subtotal = sub
+
+    const tot = leerMontoUbl(xml, 'PayableAmount') ?? leerMontoUbl(xml, 'TaxInclusiveAmount')
+    if (tot != null && tot > 0) base.total_xml = tot
+
+    // Extraer IVA (TaxScheme ID = 01 en DIAN UBL 2.1) desde bloques <cac:TaxTotal> de nivel documento
+    // Eliminamos <cac:InvoiceLine> / <cac:CreditNoteLine> para leer solo los TaxTotal globales del documento
+    const docLevelXml = xml
+      .replace(/<(?:\w+:)?InvoiceLine[\s\S]*?<\/(?:\w+:)?InvoiceLine>/gi, '')
+      .replace(/<(?:\w+:)?CreditNoteLine[\s\S]*?<\/(?:\w+:)?CreditNoteLine>/gi, '')
+
+    const taxTotalBlocks = docLevelXml.match(/<(?:\w+:)?TaxTotal[\s\S]*?<\/(?:\w+:)?TaxTotal>/gi) || []
+    let ivaSum = 0
+    let foundIva = false
+    const tarifasSet = new Set<number>()
+
+    for (const block of taxTotalBlocks) {
+      const subtotals = block.match(/<(?:\w+:)?TaxSubtotal[\s\S]*?<\/(?:\w+:)?TaxSubtotal>/gi) || []
+      for (const st of subtotals) {
+        const schemeId = st.match(/<(?:\w+:)?TaxScheme[\s\S]*?<(?:\w+:)?ID[^>]*>\s*([^<\s]+)\s*<\/(?:\w+:)?ID>/i)?.[1]
+        if (schemeId === '01') {
+          foundIva = true
+          const amtStr = st.match(/<(?:\w+:)?TaxAmount[^>]*>\s*([-0-9.,]+)\s*<\/(?:\w+:)?TaxAmount>/i)?.[1]
+          const pctStr = st.match(/<(?:\w+:)?Percent[^>]*>\s*([-0-9.,]+)\s*<\/(?:\w+:)?Percent>/i)?.[1]
+          if (amtStr) {
+            const v = parseFloat(amtStr.replace(/,/g, ''))
+            if (!isNaN(v)) ivaSum += v
+          }
+          if (pctStr) {
+            const p = parseFloat(pctStr.replace(/,/g, ''))
+            if (!isNaN(p)) tarifasSet.add(p)
+          }
+        }
+      }
+    }
+
+    if (foundIva) {
+      base.iva = Math.round(ivaSum * 100) / 100
+      base.tarifas_iva = Array.from(tarifasSet).sort((a, b) => a - b)
+    } else if (base.subtotal != null && base.total_xml != null && Math.abs(base.total_xml - base.subtotal) < 1) {
+      base.iva = 0
+      base.tarifas_iva = [0]
+    }
+
+    return base
   } catch (e) {
     console.warn('[sincronizar-con-facture] No se pudo leer el XML UBL:', e)
-    return null
+    return base
   }
+}
+
+async function insertarFacturaSegura(supabase: any, record: Record<string, any>) {
+  const { error } = await supabase.from('Registro_Facturas').insert(record)
+  if (error && (error.code === '42703' || String(error.message || '').includes('datos_xml'))) {
+    const { datos_xml: _omit, ...fallbackRecord } = record
+    return await supabase.from('Registro_Facturas').insert(fallbackRecord)
+  }
+  return { error }
 }
 
 function extraerSubtotal(docData: any, item: any): number {
@@ -346,7 +450,8 @@ Deno.serve(async (req: Request) => {
             }
           }
 
-          const subtotalNum = (await extraerSubtotalDeXml(docData?.UBL)) ?? extraerSubtotal(docData, item)
+          const datosXml = await extraerDatosDeXml(docData?.UBL, docData, item, ldf)
+          const subtotalNum = datosXml.subtotal ?? extraerSubtotal(docData, item)
           const amountValue = subtotalNum
 
           // Buscar responsable y su correo
@@ -395,12 +500,11 @@ Deno.serve(async (req: Request) => {
             Procesado: 'false',
             fp: docData?.URI || null,
             documentos: docData?.URI || null,
+            datos_xml: datosXml,
             updated_at: new Date().toISOString()
           }
 
-          const { error: insertErr } = await supabase
-            .from('Registro_Facturas')
-            .insert(recordToInsert)
+          const { error: insertErr } = await insertarFacturaSegura(supabase, recordToInsert)
 
           if (insertErr) {
             console.error(`[sincronizar-con-facture] Error insertando documento ${docNumberToSave}:`, insertErr.message)
@@ -618,16 +722,17 @@ Deno.serve(async (req: Request) => {
           }
         }
 
-        const subtotalNum = (await extraerSubtotalDeXml(docData?.UBL)) ?? extraerSubtotal(docData, item)
+        const datosXml = await extraerDatosDeXml(docData?.UBL, docData, item, ldf)
+        const subtotalNum = datosXml.subtotal ?? extraerSubtotal(docData, item)
         const amountValue = subtotalNum
 
         // Re-verificar justo antes de insertar para evitar duplicados por ejecuciones simultáneas mientras se descargaba el PDF/XML
-        const { data: existingAfterDownload } = await supabase
+        const { data: existingAfterDownloadRows } = await supabase
           .from('Registro_Facturas')
           .select('ID')
-          .or(`Nro_Factura.eq.${ldf},Nro_Factura.eq.${rawNumber},Nro_Factura.eq.${cleanNroFactura},Nro_Factura.eq.${docNumberToSave}`)
-          .maybeSingle()
-        if (existingAfterDownload) {
+          .in('Nro_Factura', candidateNumbers)
+          .limit(1)
+        if (existingAfterDownloadRows && existingAfterDownloadRows.length > 0) {
           summary.skipped++
           continue
         }
@@ -651,12 +756,11 @@ Deno.serve(async (req: Request) => {
           Procesado: 'false',
           fp: pdfPublicUrl || docData?.URI || null,
           documentos: pdfPublicUrl || docData?.URI || null,
+          datos_xml: datosXml,
           updated_at: new Date().toISOString()
         }
 
-        const { error: insertErr } = await supabase
-          .from('Registro_Facturas')
-          .insert(recordToInsert)
+        const { error: insertErr } = await insertarFacturaSegura(supabase, recordToInsert)
 
         if (insertErr) {
           summary.errors++
