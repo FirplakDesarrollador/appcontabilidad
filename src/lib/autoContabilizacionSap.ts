@@ -42,12 +42,23 @@ export interface AutoSapResult {
     error?: string;
 }
 
-// Códigos de retención en la fuente permitidos para contabilización automática de 1 sola retención.
-// Excluye ReteICA (IC*), ReteIVA (IR*/RI*) y Régimen Simple (RST).
-const RETEFUENTE_PERMITIDAS = new Set([
-    'RFCO', 'RFCD', 'RCPN', 'RFS6', 'RFA1', 'RFA2', 'RFC1', 'RFC2',
-    'RFH2', 'RFH3', 'RFH4', 'RFS7', 'RFS8', 'RFS9', 'RFO2', 'RLSF', 'ROCN',
-]);
+// Clasificación de retenciones permitidas en contabilización automática:
+// - 0 retenciones (autorretenedor)
+// - 1 ReteFuente o 1 ReteICA
+// - 2 retenciones: exactamente 1 ReteFuente + 1 ReteICA (se aplican las 2 cuando cumplen base en SAP)
+// Excluye ReteIVA (IR*/RI*), pagos al exterior (RFEX/RFXH) y Régimen Simple (RST).
+function esReteFuentePermitida(code: string): boolean {
+    const c = String(code || '').trim().toUpperCase();
+    if (!c || c === 'RFEX' || c === 'RFXH') return false;
+    return c.startsWith('RF') || c === 'RCPN' || c === 'RLSF' || c === 'ROCN';
+}
+
+function esReteIcaPermitida(code: string): boolean {
+    const c = String(code || '').trim().toUpperCase();
+    // ICA1 es autorretención de ICA (cuenta 13551805), no retención practicada a proveedores
+    if (!c || c === 'ICA1') return false;
+    return c.startsWith('IC');
+}
 
 async function proveedorHabilitadoAutoContabilizacion(nit: string): Promise<boolean> {
     const cleanBase = String(nit || '').split('-')[0].replace(/\D/g, '');
@@ -373,11 +384,21 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             }
         }
 
-        if (activeWtCodes.length > 1) {
-            return fallbackADraft(payload, `Proveedor tiene múltiples retenciones en SAP (${activeWtCodes.join(', ')})`);
-        }
-        if (activeWtCodes.length === 1 && !RETEFUENTE_PERMITIDAS.has(activeWtCodes[0])) {
-            return fallbackADraft(payload, `Retención ${activeWtCodes[0]} requiere revisión manual`);
+        const rfCodes = activeWtCodes.filter(esReteFuentePermitida);
+        const icaCodes = activeWtCodes.filter(esReteIcaPermitida);
+        const otherCodes = activeWtCodes.filter((c) => !esReteFuentePermitida(c) && !esReteIcaPermitida(c));
+
+        const combinacionPermitida =
+            otherCodes.length === 0 &&
+            (activeWtCodes.length === 0 ||
+                activeWtCodes.length === 1 ||
+                (activeWtCodes.length === 2 && rfCodes.length === 1 && icaCodes.length === 1));
+
+        if (!combinacionPermitida) {
+            return fallbackADraft(
+                payload,
+                `Combinación de retenciones requiere revisión manual (${activeWtCodes.join(', ')})`
+            );
         }
 
         // 6.3 Verificar que no exista ya la factura contabilizada en SAP (anti-duplicado)
@@ -576,12 +597,12 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             invoiceBody.DocNum = consecutivoValue;
         }
 
-        if (activeWtCodes.length === 1) {
-            invoiceBody.WithholdingTaxDataCollection = [{ WTCode: activeWtCodes[0] }];
+        if (activeWtCodes.length > 0) {
+            invoiceBody.WithholdingTaxDataCollection = activeWtCodes.map((WTCode) => ({ WTCode }));
         }
 
         console.log(
-            `[AutoSAP] [${nroFactura}] Contabilizando factura definitiva (CardCode=${cardCode}, DocDate=${fechaEmision}, WT=${activeWtCodes[0] || 'Autorretenedor'}, Puente=${isCuentaPuente})...`
+            `[AutoSAP] [${nroFactura}] Contabilizando factura definitiva (CardCode=${cardCode}, DocDate=${fechaEmision}, WT=${activeWtCodes.join('+') || 'Autorretenedor'}, Puente=${isCuentaPuente})...`
         );
 
         const postRes = await sapRequestWithRetry(`${baseUrl}/PurchaseInvoices`, {
@@ -609,7 +630,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             docNum: created.DocNum,
             transNum: created.TransNum,
             cardCode,
-            wtCode: activeWtCodes[0] || null,
+            wtCode: activeWtCodes.length > 0 ? activeWtCodes.join(' + ') : null,
         };
     } finally {
         if (cookieHeader) {
