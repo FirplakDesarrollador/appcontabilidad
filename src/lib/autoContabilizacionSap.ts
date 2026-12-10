@@ -382,18 +382,23 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         );
 
         let activeWtCodes = rawWtCodes;
+        const wtBaseMinMap = new Map<string, number>();
         if (rawWtCodes.length > 0) {
             const wtFilter = rawWtCodes.map((c) => `WTCode eq '${c.replace(/'/g, "''")}'`).join(' or ');
             const wtRes = await sapRequestWithRetry(
-                encodeURI(`${baseUrl}/WithholdingTaxCodes?$filter=${wtFilter}&$select=WTCode,Inactive`),
+                encodeURI(`${baseUrl}/WithholdingTaxCodes?$filter=${wtFilter}&$select=WTCode,Inactive,U_HBT_BasMin,MinimumTaxableAmount`),
                 { method: 'GET', headers: authHeaders }
             );
             if (wtRes.status === 200) {
-                const activeSet = new Set(
-                    (wtRes.data?.value || [])
-                        .filter((w: any) => w.Inactive !== 'tYES')
-                        .map((w: any) => String(w.WTCode))
-                );
+                const activeSet = new Set<string>();
+                for (const w of wtRes.data?.value || []) {
+                    if (w.Inactive !== 'tYES') {
+                        const code = String(w.WTCode);
+                        activeSet.add(code);
+                        const baseMin = Number(w.U_HBT_BasMin) || Number(w.MinimumTaxableAmount) || 0;
+                        wtBaseMinMap.set(code, baseMin);
+                    }
+                }
                 activeWtCodes = rawWtCodes.filter((c) => activeSet.has(c));
             }
         }
@@ -611,12 +616,18 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             invoiceBody.DocNum = consecutivoValue;
         }
 
-        if (activeWtCodes.length > 0) {
-            invoiceBody.WithholdingTaxDataCollection = activeWtCodes.map((WTCode) => ({ WTCode }));
+        // Filtrar retenciones según la base mínima configurada en SAP (U_HBT_BasMin)
+        const wtCodesAplicables = activeWtCodes.filter((code) => {
+            const baseMin = wtBaseMinMap.get(code) || 0;
+            return baseMin <= 0 || invoiceSubtotal >= baseMin;
+        });
+
+        if (wtCodesAplicables.length > 0) {
+            invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => ({ WTCode }));
         }
 
         console.log(
-            `[AutoSAP] [${nroFactura}] Contabilizando factura definitiva (CardCode=${cardCode}, DocDate=${fechaEmision}, WT=${activeWtCodes.join('+') || 'Autorretenedor'}, Puente=${isCuentaPuente})...`
+            `[AutoSAP] [${nroFactura}] Contabilizando factura definitiva (CardCode=${cardCode}, DocDate=${fechaEmision}, Base=${invoiceSubtotal}, WT=${wtCodesAplicables.join('+') || 'Sin retención'}, Puente=${isCuentaPuente})...`
         );
 
         const postRes = await sapRequestWithRetry(`${baseUrl}/PurchaseInvoices`, {
@@ -644,7 +655,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             docNum: created.DocNum,
             transNum: created.TransNum,
             cardCode,
-            wtCode: activeWtCodes.length > 0 ? activeWtCodes.join(' + ') : null,
+            wtCode: wtCodesAplicables.length > 0 ? wtCodesAplicables.join(' + ') : null,
         };
     } finally {
         if (cookieHeader) {
