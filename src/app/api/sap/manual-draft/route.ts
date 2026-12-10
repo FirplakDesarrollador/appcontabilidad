@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { getSharePointInvoiceById, getSharePointItemById } from '@/lib/sharepoint';
 import { createSapDraft } from '@/lib/sap';
+import { procesarContabilizacionOSapDraft } from '@/lib/autoContabilizacionSap';
+import { normalizarEntradasMercancia } from '@/lib/cuentaPuente';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120; // SAP (login + búsqueda de SN + draft) puede tardar más que el límite por defecto
@@ -106,7 +108,9 @@ export async function POST(req: NextRequest) {
                         Observaciones: supaInvoice.Observaciones || 'Sincronización manual desde portal de aprobación',
                         centro_costos: supaInvoice.centro_costos || supaInvoice.tablaCostos || passedCC || "[]",
                         "Valor total": String(montoValue),
-                        tiene_anticipo: supaInvoice.tiene_anticipo === 't' || supaInvoice.tiene_anticipo === true || supaInvoice.tiene_anticipo === 'true',
+                        tiene_anticipo: supaInvoice.tiene_anticipo === 't' || supaInvoice.tiene_anticipo === true || supaInvoice.tiene_anticipo === 'true' || String(supaInvoice.tiene_anticipo || '').toLowerCase().includes('con anticipo') || String(supaInvoice.tiene_anticipo || '').toLowerCase().includes('tarjeta'),
+                        tiene_anticipo_texto: supaInvoice.tiene_anticipo ? String(supaInvoice.tiene_anticipo) : '',
+                        datos_xml: supaInvoice.datos_xml || null,
                         Consecutivo: supaInvoice.Consecutivo || String(invoiceId)
                     };
                     console.log(`[Manual SAP Draft] Supabase Registro_Facturas Item ${invoiceId} loaded successfully.`);
@@ -193,7 +197,8 @@ export async function POST(req: NextRequest) {
                 distribuciones = raw.map((d: any) => ({
                     centroCostos: d.centroCostos || d.centroCosto || d.centro_costos || d.CentroCostos || d.TableCostos || '',
                     cuenta: d.cuenta || d.Cuenta || '',
-                    valor: d.valor || d.Valor || d.monto || 0
+                    valor: d.valor || d.Valor || d.monto || 0,
+                    ...(Array.isArray(d.entradasMercancia) ? { entradasMercancia: d.entradasMercancia } : {})
                 }));
                 
                 console.log(`[Manual SAP Draft] Normalized ${distribuciones.length} distribution lines.`);
@@ -279,6 +284,57 @@ export async function POST(req: NextRequest) {
             const docCurrency = isImport ? 'USD' : undefined;
 
             console.log(`[Manual SAP Draft] Payload distribuciones (Currency: ${docCurrency || 'Local'}):`, JSON.stringify(distribuciones, null, 2));
+
+            if (source === 'Registro_de_Facturas') {
+                // Extraer entradasMercancia desde distribuciones o fallback desde "IR #####" en Observaciones
+                let entradas = normalizarEntradasMercancia(
+                    distribuciones.flatMap((d: any) => (Array.isArray(d.entradasMercancia) ? d.entradasMercancia : []))
+                );
+                if (entradas.length === 0 && invoice.Observaciones) {
+                    const matches = Array.from(String(invoice.Observaciones).matchAll(/\bIR\s*#?\s*(\d{4,7})\b/gi));
+                    if (matches.length > 0) {
+                        entradas = normalizarEntradasMercancia(matches.map((m) => m[1]));
+                    }
+                }
+
+                sapResult = await procesarContabilizacionOSapDraft({
+                    nit: invoice.Nit!,
+                    total: invoice["Valor total"]!,
+                    distribuciones: distribuciones,
+                    entradasMercancia: entradas,
+                    anticipo: invoice.tiene_anticipo ? 't' : 'f',
+                    anticipoTexto: invoice.tiene_anticipo_texto || '',
+                    observations: invoice.Observaciones || 'Sincronización manual desde portal de aprobación',
+                    nroFactura: invoice.Nro_Factura!,
+                    docTypeDesc: 'FACTURA',
+                    itemId: String(invoiceId),
+                    consecutivo: consecutivoReal,
+                    proveedorName: proveedorReal,
+                    docCurrency: docCurrency,
+                    datosXml: invoice.datos_xml || null,
+                });
+
+                if (sapResult.success && sapResult.autoPosted && !isNaN(Number(invoiceId))) {
+                    await supabase
+                        .from('Registro_Facturas')
+                        .update({
+                            Gestion_Contabilidad: 'Procesado',
+                            FechaProcesado: new Date().toISOString(),
+                            DigitadoPor: 'Contabilización Automática',
+                            updated_at: new Date().toISOString(),
+                        })
+                        .eq('ID', Number(invoiceId));
+                }
+
+                return NextResponse.json({
+                    success: true,
+                    message: sapResult.autoPosted
+                        ? 'Factura contabilizada automáticamente en SAP'
+                        : 'Documento preliminar creado exitosamente en SAP',
+                    sap: sapResult,
+                });
+            }
+
             sapResult = await createSapDraft({
                 nit: invoice.Nit!,
                 total: invoice["Valor total"]!,

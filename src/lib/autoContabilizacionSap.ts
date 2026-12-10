@@ -70,6 +70,129 @@ async function proveedorHabilitadoAutoContabilizacion(nit: string): Promise<bool
     }
 }
 
+const FACTURE_AUTH_URL = 'https://api.facture.co/PLColab.Identity/Auth/Login';
+const FACTURE_INBOX_BASE = 'https://fone-reception-inbox-pro.azurewebsites.net';
+const FACTURE_CONSTANT_ID = '0b409936-666f-4a61-8efd-a9c400d9fa7f';
+
+function leerMontoUblLocal(xml: string, tag: string): number | null {
+    const block = xml.match(/<(?:\w+:)?LegalMonetaryTotal[\s\S]*?<\/(?:\w+:)?LegalMonetaryTotal>/i)?.[0] ?? xml;
+    const m = block.match(new RegExp(`<(?:\\w+:)?${tag}[^>]*>\\s*([-0-9.,]+)\\s*</(?:\\w+:)?${tag}>`, 'i'));
+    if (!m) return null;
+    const n = parseFloat(m[1].replace(/,/g, ''));
+    return isNaN(n) ? null : n;
+}
+
+async function consultarDatosXmlEnFacture(nroFactura: string, itemId?: string | number): Promise<DatosXmlFactura | null> {
+    if (!nroFactura) return null;
+    try {
+        const user = (process.env.FACTURE_API_USER || '890927404').trim();
+        const pass = (process.env.FACTURE_API_PASSWORD || '71t!7c56g$Dyi2?').trim();
+        const loginRes = await fetch(FACTURE_AUTH_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ u: user, p: pass, ft: 'issuer|Receiver' }),
+        });
+        if (!loginRes.ok) return null;
+        const loginData = await loginRes.json();
+        const token = loginData.accessToken || loginData.token || loginData.data?.token;
+        if (!token) return null;
+
+        const startDate = new Date();
+        startDate.setDate(startDate.getDate() - 45);
+        const endDate = new Date();
+        endDate.setDate(endDate.getDate() + 1);
+        const fmtStart = startDate.toISOString().split('T')[0] + 'T00:00:00.00';
+        const fmtEnd = endDate.toISOString().split('T')[0] + 'T23:59:59.00';
+
+        const url = new URL(`${FACTURE_INBOX_BASE}/PLColab.Inbox/Notification/PRINCIPAL/With/RECEIVED;ACKNOWLEDGED;RECEIVEDGOODS;ACCEPTED/WithNot/REJECTED/${FACTURE_CONSTANT_ID}`);
+        url.searchParams.append('receiverStartingDate', fmtStart);
+        url.searchParams.append('receiverEndingDate', fmtEnd);
+        url.searchParams.append('documentNumber', nroFactura.trim());
+        url.searchParams.append('pageIndex', '1');
+        url.searchParams.append('pageSize', '20');
+
+        const inboxRes = await fetch(url.toString(), { headers: { Authorization: `Bearer ${token}` } });
+        if (!inboxRes.ok) return null;
+        const inboxData = await inboxRes.json();
+        const items: any[] = inboxData?.items || (Array.isArray(inboxData) ? inboxData : []);
+        const cleanTarget = nroFactura.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+        const match = items.find((it) => {
+            const cands = [it.number, it.documentCode, it.documentNumber, it.ldf].filter(Boolean);
+            return cands.some((c) => String(c).replace(/[^a-zA-Z0-9]/g, '').toLowerCase().includes(cleanTarget));
+        });
+        if (!match?.ldf) return null;
+
+        const docRes = await fetch(`${FACTURE_INBOX_BASE}/PLColab.Documents/Document/Get/${encodeURIComponent(match.ldf)}`, {
+            headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!docRes.ok) return null;
+        const docData = await docRes.json();
+
+        const ldfDate = String(match.ldf).match(/;(\d{4}-\d{2}-\d{2});/)?.[1] || null;
+        const result: DatosXmlFactura = {
+            fecha_emision: (match.issueDate ? String(match.issueDate).slice(0, 10) : null) || ldfDate,
+            subtotal: null,
+            iva: null,
+            tarifas_iva: [],
+            total_xml: null,
+            moneda: match.currency ? String(match.currency).toUpperCase() : 'COP',
+            orden_compra: null,
+        };
+
+        if (docData?.UBL) {
+            const xmlRes = await fetch(docData.UBL);
+            if (xmlRes.ok) {
+                const xml = await xmlRes.text();
+                const issueM = xml.match(/<(?:\w+:)?IssueDate[^>]*>\s*(\d{4}-\d{2}-\d{2})\s*<\/(?:\w+:)?IssueDate>/i);
+                if (issueM) result.fecha_emision = issueM[1];
+                const currM = xml.match(/<(?:\w+:)?DocumentCurrencyCode[^>]*>\s*([A-Z]{3})\s*<\/(?:\w+:)?DocumentCurrencyCode>/i);
+                if (currM) result.moneda = currM[1].toUpperCase();
+                result.subtotal = leerMontoUblLocal(xml, 'TaxExclusiveAmount') ?? leerMontoUblLocal(xml, 'LineExtensionAmount');
+                result.total_xml = leerMontoUblLocal(xml, 'PayableAmount') ?? leerMontoUblLocal(xml, 'TaxInclusiveAmount');
+
+                const docLevelXml = xml
+                    .replace(/<(?:\w+:)?InvoiceLine[\s\S]*?<\/(?:\w+:)?InvoiceLine>/gi, '')
+                    .replace(/<(?:\w+:)?CreditNoteLine[\s\S]*?<\/(?:\w+:)?CreditNoteLine>/gi, '');
+                const taxBlocks = docLevelXml.match(/<(?:\w+:)?TaxTotal[\s\S]*?<\/(?:\w+:)?TaxTotal>/gi) || [];
+                let ivaSum = 0;
+                let foundIva = false;
+                const tarifas = new Set<number>();
+                for (const blk of taxBlocks) {
+                    const subs = blk.match(/<(?:\w+:)?TaxSubtotal[\s\S]*?<\/(?:\w+:)?TaxSubtotal>/gi) || [];
+                    for (const st of subs) {
+                        const schemeId = st.match(/<(?:\w+:)?TaxScheme[\s\S]*?<(?:\w+:)?ID[^>]*>\s*([^<\s]+)\s*<\/(?:\w+:)?ID>/i)?.[1];
+                        if (schemeId === '01') {
+                            foundIva = true;
+                            const amt = st.match(/<(?:\w+:)?TaxAmount[^>]*>\s*([-0-9.,]+)\s*<\/(?:\w+:)?TaxAmount>/i)?.[1];
+                            const pct = st.match(/<(?:\w+:)?Percent[^>]*>\s*([-0-9.,]+)\s*<\/(?:\w+:)?Percent>/i)?.[1];
+                            if (amt && !isNaN(parseFloat(amt.replace(/,/g, '')))) ivaSum += parseFloat(amt.replace(/,/g, ''));
+                            if (pct && !isNaN(parseFloat(pct.replace(/,/g, '')))) tarifas.add(parseFloat(pct.replace(/,/g, '')));
+                        }
+                    }
+                }
+                if (foundIva) {
+                    result.iva = Math.round(ivaSum * 100) / 100;
+                    result.tarifas_iva = Array.from(tarifas).sort((a, b) => a - b);
+                } else if (result.subtotal != null && result.total_xml != null && Math.abs(result.total_xml - result.subtotal) < 1) {
+                    result.iva = 0;
+                    result.tarifas_iva = [0];
+                }
+            }
+        }
+
+        // Persistir en Registro_Facturas.datos_xml si existe la columna
+        if (itemId && !isNaN(Number(itemId))) {
+            try {
+                await supabaseAdmin.from('Registro_Facturas').update({ datos_xml: result }).eq('ID', Number(itemId));
+            } catch {}
+        }
+        return result;
+    } catch (e) {
+        console.warn('[AutoSAP] Error consultando XML en Facture:', e);
+        return null;
+    }
+}
+
 async function fallbackADraft(payload: AutoSapPayload, reason: string): Promise<AutoSapResult> {
     console.log(`[AutoSAP] [${payload.nroFactura}] → Preliminar manual (${reason})`);
     const draftRes = await createSapDraft(payload);
@@ -133,9 +256,26 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         return fallbackADraft(payload, 'Proveedor no activado en lista de Contabilización Automática');
     }
 
-    // 5. Verificar Fecha de Emisión desde XML
-    const fechaEmision = datosXml?.fecha_emision && /^\d{4}-\d{2}-\d{2}$/.test(datosXml.fecha_emision)
-        ? datosXml.fecha_emision
+    // 5. Obtener metadatos XML (si no estaban guardados en datos_xml, consultar en vivo a Facture)
+    let xmlMeta: DatosXmlFactura | null = datosXml || null;
+    if (!xmlMeta?.fecha_emision || xmlMeta.iva === null || xmlMeta.iva === undefined) {
+        const fetchedXml = await consultarDatosXmlEnFacture(nroFactura, itemId);
+        if (fetchedXml) {
+            xmlMeta = {
+                ...fetchedXml,
+                ...(xmlMeta?.fecha_emision ? { fecha_emision: xmlMeta.fecha_emision } : {}),
+            };
+        }
+    }
+
+    // Re-validar moneda con el XML real
+    const monedaXml = String(docCurrency || xmlMeta?.moneda || 'COP').trim().toUpperCase();
+    if (monedaXml && monedaXml !== 'COP' && monedaXml !== '$') {
+        return fallbackADraft(payload, `Moneda extranjera (${monedaXml})`);
+    }
+
+    const fechaEmision = xmlMeta?.fecha_emision && /^\d{4}-\d{2}-\d{2}$/.test(xmlMeta.fecha_emision)
+        ? xmlMeta.fecha_emision
         : null;
     if (!fechaEmision) {
         return fallbackADraft(payload, 'Sin fecha de emisión en XML');
@@ -263,7 +403,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
 
         // 6.4 Construir DocumentLines (Cuenta Puente → Copiar de IR | Gastos/Servicios → Artículos + validación IVA)
         const documentLines: any[] = [];
-        const invoiceSubtotal = Number(total) || Number(datosXml?.subtotal) || 0;
+        const invoiceSubtotal = Number(total) || Number(xmlMeta?.subtotal) || 0;
 
         if (isCuentaPuente) {
             const entradas = normalizarEntradasMercancia(entradasMercancia);
@@ -320,7 +460,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             }
         } else {
             // Gastos / Servicios: mapear contra Articulos y validar IVA exacto contra datosXml.iva
-            if (datosXml?.iva === null || datosXml?.iva === undefined) {
+            if (xmlMeta?.iva === null || xmlMeta?.iva === undefined) {
                 return fallbackADraft(payload, 'Sin valor de IVA en XML para validar impuestos');
             }
 
@@ -405,10 +545,10 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 expectedVat += (Number(line.LineTotal) * rate) / 100;
             }
 
-            if (Math.abs(expectedVat - Number(datosXml.iva)) > 50) {
+            if (Math.abs(expectedVat - Number(xmlMeta.iva)) > 50) {
                 return fallbackADraft(
                     payload,
-                    `IVA del XML ($${datosXml.iva}) no coincide con el calculado por TaxCode ($${Math.round(expectedVat)})`
+                    `IVA del XML ($${xmlMeta.iva}) no coincide con el calculado por TaxCode ($${Math.round(expectedVat)})`
                 );
             }
 

@@ -1462,7 +1462,7 @@ export default function InvoicesPage() {
     };
 
     const handleManualSapSync = async (inv: SharePointInvoice) => {
-        if (!confirm(`¿Estás seguro de crear un documento preliminar en SAP para la factura ${inv.Nro_Factura}?`)) return;
+        if (!confirm(`¿Enviar la factura ${inv.Nro_Factura} a SAP? (Se contabilizará automáticamente si cumple las reglas, o se creará preliminar).`)) return;
         
         setSyncingId(inv.id);
         try {
@@ -1489,9 +1489,18 @@ export default function InvoicesPage() {
             }
 
             if (data.success) {
-                alert(`✅ Preliminar SAP creado exitosamente\nDocEntry: ${data.sap.draftId}`);
+                if (data.sap?.autoPosted) {
+                    const msg = data.sap.alreadyExists
+                        ? `✅ La factura ya estaba contabilizada en SAP\nDocNum: ${data.sap.docNum || data.sap.invoiceId}`
+                        : `✅ Factura contabilizada automáticamente en SAP\nDocNum: ${data.sap.docNum || data.sap.invoiceId}${data.sap.transNum ? `\nAsiento: ${data.sap.transNum}` : ''}`;
+                    alert(msg);
+                    fetchInvoices(true);
+                } else {
+                    const reasonLine = data.sap?.fallbackReason ? `\nMotivo preliminar: ${data.sap.fallbackReason}` : '';
+                    alert(`✅ Preliminar SAP creado exitosamente\nDocEntry: ${data.sap?.draftId}${reasonLine}`);
+                }
             } else {
-                alert(`❌ Error al crear preliminar SAP: ${data.error}`);
+                alert(`❌ Error al sincronizar con SAP: ${data.error}`);
             }
         } catch (error) {
             console.error("Error manual SAP sync:", error);
