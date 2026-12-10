@@ -441,8 +441,9 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             };
         }
 
-        // 6.4 Construir DocumentLines (Cuenta Puente → Copiar de IR | Gastos/Servicios → Artículos + validación IVA)
+        // 6.4 Construir DocumentLines y DocumentAdditionalExpenses (Cuenta Puente → Copiar de IR | Gastos/Servicios → Artículos + validación IVA)
         const documentLines: any[] = [];
+        const documentAdditionalExpenses: any[] = [];
         const invoiceSubtotal = Number(total) || Number(xmlMeta?.subtotal) || 0;
 
         if (isCuentaPuente) {
@@ -466,7 +467,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 }
 
                 const pdnRes = await sapRequestWithRetry(
-                    `${baseUrl}/PurchaseDeliveryNotes(${docEntryToUse})?$select=DocEntry,DocNum,CardCode,DocumentStatus,DocTotal,VatSum,DocumentLines`,
+                    `${baseUrl}/PurchaseDeliveryNotes(${docEntryToUse})?$select=DocEntry,DocNum,CardCode,DocumentStatus,DocTotal,VatSum,DocumentLines,DocumentAdditionalExpenses`,
                     { method: 'GET', headers: authHeaders }
                 );
                 if (pdnRes.status !== 200 || pdnRes.data?.DocumentStatus !== 'bost_Open') {
@@ -488,6 +489,33 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                         BaseEntry: Number(pdnRes.data.DocEntry),
                         BaseLine: Number(line.LineNum),
                     });
+                }
+
+                // Copiar también los Gastos Adicionales abiertos de la Entrada de Mercancías (SAP SL no los copia automáticamente con BaseType: 20)
+                const openExpenses = (pdnRes.data.DocumentAdditionalExpenses || []).filter(
+                    (e: any) => e.Status === 'bost_Open' && Number(e.LineTotal || 0) !== 0
+                );
+                for (const exp of openExpenses) {
+                    const expenseItem: any = {
+                        BaseDocType: 20,
+                        BaseDocEntry: Number(pdnRes.data.DocEntry),
+                        BaseDocLine: Number(exp.LineNum),
+                        ExpenseCode: Number(exp.ExpenseCode),
+                        LineTotal: Number(exp.LineTotal),
+                    };
+                    if (exp.TaxCode) expenseItem.TaxCode = exp.TaxCode;
+                    if (exp.TaxLiable) expenseItem.TaxLiable = exp.TaxLiable;
+                    if (exp.WTLiable) expenseItem.WTLiable = exp.WTLiable;
+                    if (exp.DistributionMethod) expenseItem.DistributionMethod = exp.DistributionMethod;
+                    if (exp.Stock) expenseItem.Stock = exp.Stock;
+                    if (exp.Remarks) expenseItem.Remarks = exp.Remarks;
+                    if (exp.Project) expenseItem.Project = exp.Project;
+                    if (exp.DistributionRule) expenseItem.DistributionRule = exp.DistributionRule;
+                    if (exp.DistributionRule2) expenseItem.DistributionRule2 = exp.DistributionRule2;
+                    if (exp.DistributionRule3) expenseItem.DistributionRule3 = exp.DistributionRule3;
+                    if (exp.DistributionRule4) expenseItem.DistributionRule4 = exp.DistributionRule4;
+                    if (exp.DistributionRule5) expenseItem.DistributionRule5 = exp.DistributionRule5;
+                    documentAdditionalExpenses.push(expenseItem);
                 }
             }
 
@@ -605,6 +633,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             TaxDate: fechaEmision,
             Comments: finalComments.substring(0, 250),
             DocumentLines: documentLines,
+            ...(documentAdditionalExpenses.length > 0 ? { DocumentAdditionalExpenses: documentAdditionalExpenses } : {}),
             Series: -1,
             HandWritten: 'tYES',
         };
