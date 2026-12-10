@@ -93,7 +93,7 @@ function leerMontoUblLocal(xml: string, tag: string): number | null {
     return isNaN(n) ? null : n;
 }
 
-async function consultarDatosXmlEnFacture(nroFactura: string, itemId?: string | number): Promise<DatosXmlFactura | null> {
+async function consultarDatosXmlEnFacture(nroFactura: string, nit?: string, itemId?: string | number): Promise<DatosXmlFactura | null> {
     if (!nroFactura) return null;
     try {
         const user = (process.env.FACTURE_API_USER || '890927404').trim();
@@ -108,45 +108,58 @@ async function consultarDatosXmlEnFacture(nroFactura: string, itemId?: string | 
         const token = loginData.accessToken || loginData.token || loginData.data?.token;
         if (!token) return null;
 
-        const startDate = new Date();
-        startDate.setDate(startDate.getDate() - 45);
-        const endDate = new Date();
-        endDate.setDate(endDate.getDate() + 1);
-        const fmtStart = startDate.toISOString().split('T')[0] + 'T00:00:00.00';
-        const fmtEnd = endDate.toISOString().split('T')[0] + 'T23:59:59.00';
+        // Obtener fecha Creado de Supabase para centrar la búsqueda directa por LDF (funciona aunque ya esté ACCEPTED)
+        let baseDate = new Date();
+        if (itemId && !isNaN(Number(itemId))) {
+            try {
+                const { data: row } = await supabaseAdmin
+                    .from('Registro_Facturas')
+                    .select('Creado')
+                    .eq('ID', Number(itemId))
+                    .maybeSingle();
+                if (row?.Creado) baseDate = new Date(row.Creado);
+            } catch {}
+        }
 
-        const url = new URL(`${FACTURE_INBOX_BASE}/PLColab.Inbox/Notification/PRINCIPAL/With/RECEIVED;ACKNOWLEDGED;RECEIVEDGOODS;ACCEPTED/WithNot/REJECTED/${FACTURE_CONSTANT_ID}`);
-        url.searchParams.append('receiverStartingDate', fmtStart);
-        url.searchParams.append('receiverEndingDate', fmtEnd);
-        url.searchParams.append('documentNumber', nroFactura.trim());
-        url.searchParams.append('pageIndex', '1');
-        url.searchParams.append('pageSize', '20');
+        const nitBase = String(nit || '').split('-')[0].replace(/\D/g, '');
+        const numVariants = Array.from(
+            new Set([nroFactura.trim(), nroFactura.replace(/^(FAC|FE)[-_]?/i, '').trim()].filter(Boolean))
+        );
 
-        const inboxRes = await fetch(url.toString(), { headers: { Authorization: `Bearer ${token}` } });
-        if (!inboxRes.ok) return null;
-        const inboxData = await inboxRes.json();
-        const items: any[] = inboxData?.items || (Array.isArray(inboxData) ? inboxData : []);
-        const cleanTarget = nroFactura.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
-        const match = items.find((it) => {
-            const cands = [it.number, it.documentCode, it.documentNumber, it.ldf].filter(Boolean);
-            return cands.some((c) => String(c).replace(/[^a-zA-Z0-9]/g, '').toLowerCase().includes(cleanTarget));
-        });
-        if (!match?.ldf) return null;
+        let docData: any = null;
+        let matchedDate: string | null = null;
 
-        const docRes = await fetch(`${FACTURE_INBOX_BASE}/PLColab.Documents/Document/Get/${encodeURIComponent(match.ldf)}`, {
-            headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!docRes.ok) return null;
-        const docData = await docRes.json();
+        if (nitBase) {
+            for (let offset = 0; offset <= 12 && !docData; offset++) {
+                const d = new Date(baseDate);
+                d.setDate(baseDate.getDate() - offset);
+                const dStr = d.toISOString().split('T')[0];
+                for (const num of numVariants) {
+                    const candLdf = `FACTURA-UBL(${nitBase};${num};${dStr};PRINCIPAL;PRINCIPAL)`;
+                    const docRes = await fetch(
+                        `${FACTURE_INBOX_BASE}/PLColab.Documents/Document/Get/${encodeURIComponent(candLdf)}`,
+                        { headers: { Authorization: `Bearer ${token}` } }
+                    );
+                    if (docRes.ok) {
+                        const parsed = await docRes.json().catch(() => null);
+                        if (parsed && (parsed.UBL || parsed.URI || parsed.UUID)) {
+                            docData = parsed;
+                            matchedDate = dStr;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (!docData) return null;
 
-        const ldfDate = String(match.ldf).match(/;(\d{4}-\d{2}-\d{2});/)?.[1] || null;
         const result: DatosXmlFactura = {
-            fecha_emision: (match.issueDate ? String(match.issueDate).slice(0, 10) : null) || ldfDate,
+            fecha_emision: matchedDate,
             subtotal: null,
             iva: null,
             tarifas_iva: [],
             total_xml: null,
-            moneda: match.currency ? String(match.currency).toUpperCase() : 'COP',
+            moneda: 'COP',
             orden_compra: null,
         };
 
@@ -271,7 +284,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
     // 5. Obtener metadatos XML (si no estaban guardados en datos_xml, consultar en vivo a Facture)
     let xmlMeta: DatosXmlFactura | null = datosXml || null;
     if (!xmlMeta?.fecha_emision || xmlMeta.iva === null || xmlMeta.iva === undefined) {
-        const fetchedXml = await consultarDatosXmlEnFacture(nroFactura, itemId);
+        const fetchedXml = await consultarDatosXmlEnFacture(nroFactura, nit, itemId);
         if (fetchedXml) {
             xmlMeta = {
                 ...fetchedXml,
