@@ -44,13 +44,13 @@ export interface AutoSapResult {
 
 // Clasificación de retenciones permitidas en contabilización automática:
 // - 0 retenciones (autorretenedor)
-// - 1 ReteFuente o 1 ReteICA
-// - 2 retenciones: exactamente 1 ReteFuente + 1 ReteICA (se aplican las 2 cuando cumplen base en SAP)
-// Excluye ReteIVA (IR*/RI*), pagos al exterior (RFEX/RFXH) y Régimen Simple (RST).
+// - 1 ReteFuente / RST o 1 ReteICA
+// - 2 retenciones: exactamente 1 ReteFuente/RST + 1 ReteICA (se aplican las 2 cuando cumplen base en SAP)
+// Excluye ReteIVA (IR*/RI*) y pagos al exterior (RFEX/RFXH).
 function esReteFuentePermitida(code: string): boolean {
     const c = String(code || '').trim().toUpperCase();
     if (!c || c === 'RFEX' || c === 'RFXH') return false;
-    return c.startsWith('RF') || c === 'RCPN' || c === 'RLSF' || c === 'ROCN';
+    return c.startsWith('RF') || c === 'RCPN' || c === 'RLSF' || c === 'ROCN' || c === 'RST';
 }
 
 function esReteIcaPermitida(code: string): boolean {
@@ -249,6 +249,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
     const anticipoLower = String(anticipoTexto || anticipo || '').toLowerCase();
     if (
         anticipo === 't' ||
+        anticipoLower === 'true' ||
         anticipoLower.includes('con anticipo') ||
         anticipoLower.includes('tarjeta')
     ) {
