@@ -893,6 +893,12 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
         return fallbackADraft(payload, 'Documento Soporte con Cuenta Puente requiere revisión manual');
     }
 
+    // 3.5 Verificar lista blanca del tercero en Supabase (proveedores.contabilizacion_automatica)
+    const habilitado = await proveedorHabilitadoAutoContabilizacion(nit);
+    if (!habilitado) {
+        return fallbackADraft(payload, 'Proveedor no activado en lista de Contabilización Automática');
+    }
+
     // Fecha actual de Colombia (YYYY-MM-DD)
     const fechaHoy = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
 

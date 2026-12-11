@@ -5,7 +5,8 @@ import { useRouter } from "next/navigation";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { supabase } from "@/lib/supabaseClient";
 import { motion, AnimatePresence } from "framer-motion";
-import { Search, Bell, RefreshCw, Paperclip, ChevronLeft, ChevronRight, Loader2, FileText, Edit2, User, X, Check, Copy, ShieldCheck, DollarSign, Download, CloudUpload, FileSpreadsheet, Printer, Eye } from "lucide-react";
+import { Search, Bell, RefreshCw, Paperclip, ChevronLeft, ChevronRight, Loader2, FileText, Edit2, User, X, Check, Copy, ShieldCheck, DollarSign, Download, CloudUpload, FileSpreadsheet, Printer, Eye, Landmark } from "lucide-react";
+import { AutoContabilizacionDrawer } from "@/components/AutoContabilizacionDrawer";
 import { Button } from "@/components/ui/Button";
 import { Switch } from "@/components/ui/Switch";
 import { useSidebar } from "@/context/SidebarContext";
@@ -314,6 +315,7 @@ export default function SupportDocumentsPage() {
     const [tempObservaciones, setTempObservaciones] = useState("");
     const [pendingResponsibleUser, setPendingResponsibleUser] = useState<any>(null);
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+    const [isAutoAccountingSidebarOpen, setIsAutoAccountingSidebarOpen] = useState(false);
     
     // For auto-approval (using same providers table)
     const [isProvidersSidebarOpen, setIsProvidersSidebarOpen] = useState(false);
@@ -1156,6 +1158,15 @@ export default function SupportDocumentsPage() {
                                 <Download className="h-4 w-4" />
                                 <span className="hidden lg:inline">Descargar Excel</span>
                             </Button>
+                            {role === 'admin' && (
+                            <button
+                                onClick={() => setIsAutoAccountingSidebarOpen(true)}
+                                className="h-11 px-4 flex items-center gap-2 rounded-xl bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200/70 transition-colors text-xs font-bold shadow-sm"
+                            >
+                                <Landmark className="h-4 w-4" />
+                                <span className="hidden lg:inline">Contabilización Automática</span>
+                            </button>
+                            )}
                             {role !== 'viewer' && (
                             <Button
                                 onClick={() => setIsCreateModalOpen(true)}
@@ -1897,6 +1908,11 @@ export default function SupportDocumentsPage() {
                 isOpen={isCreateModalOpen}
                 onClose={() => setIsCreateModalOpen(false)}
                 onSuccess={() => fetchDocuments(true)}
+            />
+
+            <AutoContabilizacionDrawer
+                isOpen={isAutoAccountingSidebarOpen && role === 'admin'}
+                onClose={() => setIsAutoAccountingSidebarOpen(false)}
             />
         </div>
     );
