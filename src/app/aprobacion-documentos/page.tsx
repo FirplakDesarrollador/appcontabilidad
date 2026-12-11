@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { supabase } from "@/lib/supabaseClient";
 import { motion, AnimatePresence } from "framer-motion";
-import { Search, Bell, RefreshCw, Paperclip, ChevronLeft, ChevronRight, Loader2, FileText, Edit2, User, X, Check, Copy, ShieldCheck, DollarSign, Download, CloudUpload, FileSpreadsheet, Printer, Eye, Landmark } from "lucide-react";
+import { Search, Bell, RefreshCw, Paperclip, ChevronLeft, ChevronRight, Loader2, FileText, Edit2, User, X, Check, Copy, ShieldCheck, DollarSign, Download, CloudUpload, FileSpreadsheet, Printer, Eye, Landmark, AlertTriangle } from "lucide-react";
 import { AutoContabilizacionDrawer } from "@/components/AutoContabilizacionDrawer";
 import { Button } from "@/components/ui/Button";
 import { Switch } from "@/components/ui/Switch";
@@ -556,10 +556,19 @@ export default function SupportDocumentsPage() {
 
             if (data.success) {
                 if (data.sap?.autoPosted) {
+                    const dseNum = String(data.sap.docNum || data.sap.invoiceId || doc.Nro_Factura || '');
                     const msg = data.sap.alreadyExists
-                        ? `✅ El Documento Soporte ya estaba contabilizado en SAP\nConsecutivo DSE: ${data.sap.docNum || data.sap.invoiceId}`
-                        : `✅ Documento Soporte contabilizado DEFINITIVO en SAP\nConsecutivo DSE: ${data.sap.docNum || data.sap.invoiceId}${data.sap.transNum ? `\nAsiento: ${data.sap.transNum}` : ''}\nPendiente de transmitir a la DIAN en el monitor de SAP.`;
+                        ? `⚠️ El Documento Soporte ya estaba contabilizado definitivo en SAP (DSE ${dseNum}).\nEste documento está PENDIENTE POR TRANSMITIR a la DIAN.`
+                        : `✅ Documento Soporte contabilizado DEFINITIVO en SAP\nConsecutivo DSE: ${dseNum}${data.sap.transNum ? `\nAsiento: ${data.sap.transNum}` : ''}\n\n⚠️ ALERTA: Este documento está PENDIENTE POR TRANSMITIR a la DIAN en el monitor de SAP.`;
                     alert(msg);
+                    if (selectedDoc && String(selectedDoc.id) === String(doc.id)) {
+                        setSelectedDoc((prev) => prev ? {
+                            ...prev,
+                            Nro_Factura: dseNum || prev.Nro_Factura,
+                            consecutivo: dseNum || prev.consecutivo,
+                            DigitadoPor: 'Contabilización Automática',
+                        } : prev);
+                    }
                     fetchDocuments(true);
                 } else {
                     const reasonLine = data.sap?.fallbackReason ? `\nMotivo preliminar: ${data.sap.fallbackReason}` : '';
@@ -1063,7 +1072,36 @@ export default function SupportDocumentsPage() {
         { headerName: 'Responsable', field: 'Responsable_de_Autorizar', width: 200, cellRenderer: (p: any) => <div className="flex flex-col justify-center h-full"><div className="text-xs font-semibold text-gray-600">{p.value || 'Sin asignar'}</div><div className="text-[10px] text-gray-400 font-medium">{p.data?.Created ? new Date(p.data.Created).toLocaleDateString() : ''}</div></div> },
         { headerName: 'Estado', field: 'Aprobacion_Doliente', width: 140, cellRenderer: (p: any) => <div className="h-full flex items-center"><span className={`inline-flex items-center px-3 py-1 rounded-full text-[10px] font-bold border ${getStatusStyles(p.value)}`}>{p.value || 'Pendiente'}</span></div> },
         { headerName: 'Anticipo / Tarjeta', field: 'Anticipo', width: 155, cellRenderer: (p: any) => <div className="h-full flex items-center">{renderAnticipoBadge(p.value)}</div> },
-        { headerName: 'G. Contabilidad', field: 'Gestion_Contabilidad', width: 160, cellRenderer: (p: any) => <div className="text-[10px] font-bold text-gray-600 uppercase tracking-tight h-full flex items-center">{p.value || 'Pendiente'}</div> },
+        {
+            headerName: 'G. Contabilidad',
+            field: 'Gestion_Contabilidad',
+            width: 210,
+            cellRenderer: (p: any) => {
+                const gestion = String(p.value || '').toLowerCase();
+                const pendingTx =
+                    !gestion.includes('procesado') &&
+                    !gestion.includes('rechazado') &&
+                    (String(p.data?.DigitadoPor || '').toLowerCase().includes('autom') ||
+                        /^\d{6,}$/.test(String(p.data?.Nro_Factura || p.data?.consecutivo || '').trim()));
+                return (
+                    <div className="h-full flex items-center gap-1.5">
+                        {pendingTx ? (
+                            <span
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black bg-amber-100 text-amber-800 border border-amber-300"
+                                title={`Contabilizado definitivo en SAP (DSE ${p.data?.Nro_Factura || ''}). Pendiente por transmitir a la DIAN.`}
+                            >
+                                <AlertTriangle className="h-3 w-3 shrink-0" />
+                                Pendiente por transmitir
+                            </span>
+                        ) : (
+                            <span className="text-[10px] font-bold text-gray-600 uppercase tracking-tight">
+                                {p.value || 'Pendiente'}
+                            </span>
+                        )}
+                    </div>
+                );
+            }
+        },
         { headerName: 'Consecutivo', field: 'Consecutivo', width: 130, cellRenderer: (p: any) => <div className="text-xs font-bold text-gray-600 h-full flex items-center">{p.value || 'N/A'}</div> },
         { headerName: 'Fecha Creación', field: 'Created', width: 160, cellRenderer: (p: any) => <div className="text-[10px] font-bold text-gray-500 uppercase tracking-tight h-full flex items-center">{p.value ? new Date(p.value).toLocaleString() : 'Sin fecha'}</div> },
         { headerName: 'C. Costos / Cuenta', field: 'centro_costos', width: 250, cellRenderer: (p: any) => <div className="text-[10px] font-bold text-gray-500 w-full h-full flex items-center">{formatCostCenter(p.value, p.data?.tablaCostos)}</div> },
@@ -1415,6 +1453,31 @@ export default function SupportDocumentsPage() {
                                         <X className="h-6 w-6" />
                                     </button>
                                 </div>
+
+                                {(() => {
+                                    const gestion = String(selectedDoc.Gestion_Contabilidad || '').toLowerCase();
+                                    const pendingTx =
+                                        !gestion.includes('procesado') &&
+                                        !gestion.includes('rechazado') &&
+                                        (String(selectedDoc.DigitadoPor || '').toLowerCase().includes('autom') ||
+                                            /^\d{6,}$/.test(String(selectedDoc.Nro_Factura || selectedDoc.consecutivo || '').trim()));
+                                    if (!pendingTx) return null;
+                                    return (
+                                        <div className="mb-6 p-4 rounded-2xl bg-amber-50 border border-amber-300 flex items-start gap-3.5 shadow-sm">
+                                            <div className="h-10 w-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                                                <AlertTriangle className="h-5 w-5" />
+                                            </div>
+                                            <div>
+                                                <p className="text-sm font-black text-amber-900">
+                                                    Documento pendiente por transmitir a la DIAN
+                                                </p>
+                                                <p className="text-xs font-medium text-amber-800 mt-0.5 leading-relaxed">
+                                                    Este Documento Soporte ya fue contabilizado definitivo en SAP{selectedDoc.Nro_Factura && selectedDoc.Nro_Factura !== 'S/N' ? ` (DSE #${selectedDoc.Nro_Factura})` : ''}. Transmítelo desde el Monitor de Comprobantes Electrónicos en SAP y luego cambia el estado a <span className="font-bold">Procesado</span>.
+                                                </p>
+                                            </div>
+                                        </div>
+                                    );
+                                })()}
 
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
                                     <div className="space-y-6">
