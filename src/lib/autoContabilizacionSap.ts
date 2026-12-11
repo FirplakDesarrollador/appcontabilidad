@@ -217,6 +217,150 @@ async function consultarDatosXmlEnFacture(nroFactura: string, nit?: string, item
     }
 }
 
+/**
+ * Completa los campos de localización colombiana HBT en todas las líneas del asiento contable
+ * recién generado por POST /PurchaseInvoices:
+ * - U_HBT_Tercero = CardCode en todas las líneas
+ * - U_HBT_Impuesto, U_HBT_Base, U_HBT_TarRet en líneas de IVA (2408*) y retenciones (2365*, 2368*)
+ */
+async function actualizarCamposHbtEnAsiento(
+    baseUrl: string,
+    authHeaders: Record<string, string>,
+    createdInvoice: any,
+    cardCode: string,
+    wtRateMap: Map<string, number>,
+    wtAccountMap: Map<string, string>
+): Promise<void> {
+    const transNum = Number(createdInvoice?.TransNum);
+    if (!transNum || isNaN(transNum)) return;
+
+    try {
+        const jeRes = await sapRequestWithRetry(
+            encodeURI(`${baseUrl}/JournalEntries?$filter=JdtNum eq ${transNum}`),
+            { method: 'GET', headers: authHeaders }
+        );
+        const je = jeRes.data?.value?.[0];
+        const jeLines: any[] = je?.JournalEntryLines || [];
+        if (jeLines.length === 0) return;
+
+        // 1. Calcular base gravable sujeta a retención desde DocumentLines + DocumentAdditionalExpenses
+        let wtLiableBase = 0;
+        const taxGroups = new Map<string, { taxCode: string; rate: number; base: number; vat: number }>();
+
+        for (const dl of createdInvoice.DocumentLines || []) {
+            const lineTotal = Number(dl.LineTotal) || 0;
+            const vatSum = Number(dl.TaxTotal) || Number(dl.NetTaxAmount) || 0;
+            if (dl.WTLiable === 'tYES' || dl.WTLiable === undefined) {
+                wtLiableBase += lineTotal;
+            }
+            const tc = String(dl.TaxCode || '').trim();
+            if (tc) {
+                const rate = Number(dl.TaxPercentagePerRow) || 0;
+                const prev = taxGroups.get(tc) || { taxCode: tc, rate, base: 0, vat: 0 };
+                prev.base += lineTotal;
+                prev.vat += vatSum;
+                taxGroups.set(tc, prev);
+            }
+        }
+        for (const exp of createdInvoice.DocumentAdditionalExpenses || []) {
+            const lineTotal = Number(exp.LineTotal) || 0;
+            const vatSum = Number(exp.TaxSum) || 0;
+            if (exp.WTLiable === 'tYES') {
+                wtLiableBase += lineTotal;
+            }
+            const tc = String(exp.TaxCode || '').trim();
+            if (tc && lineTotal !== 0) {
+                const rate = Number(exp.TaxPercent) || 0;
+                const prev = taxGroups.get(tc) || { taxCode: tc, rate, base: 0, vat: 0 };
+                prev.base += lineTotal;
+                prev.vat += vatSum;
+                taxGroups.set(tc, prev);
+            }
+        }
+
+        const taxGroupList = Array.from(taxGroups.values());
+
+        // 2. Mapear retenciones aplicadas desde WithholdingTaxDataCollection
+        const wtEntries = (createdInvoice.WithholdingTaxDataCollection || []).map((w: any) => {
+            const wtCode = String(w.WTCode || '').trim();
+            const glAccount = String(w.GLAccount || wtAccountMap.get(wtCode) || '').trim();
+            const amount = Number(w.WTAmount) || 0;
+            const rate = wtRateMap.get(wtCode) || 0;
+            const base = wtLiableBase > 0
+                ? Math.round(wtLiableBase * 100) / 100
+                : (rate > 0 ? Math.round((amount / (rate / 100)) * 100) / 100 : 0);
+            return { wtCode, glAccount, amount, rate, base, used: false };
+        });
+
+        const usedTaxCodes = new Set<string>();
+
+        const updatedLines = jeLines.map((l: any) => {
+            const acct = String(l.AccountCode || '');
+            const lineAmt = Math.abs((Number(l.Debit) || 0) - (Number(l.Credit) || 0));
+
+            // ¿Es línea de retención?
+            const matchedWt = wtEntries.find(
+                (w: any) => !w.used && w.glAccount && w.glAccount === acct && Math.abs(w.amount - lineAmt) <= 1
+            ) || wtEntries.find((w: any) => !w.used && w.glAccount && w.glAccount === acct);
+
+            if (matchedWt) {
+                matchedWt.used = true;
+                return {
+                    Line_ID: l.Line_ID,
+                    U_HBT_Tercero: cardCode,
+                    U_HBT_Impuesto: matchedWt.wtCode,
+                    U_HBT_Base: matchedWt.base,
+                    U_HBT_TarRet: matchedWt.rate,
+                };
+            }
+
+            // ¿Es línea de IVA (2408*)?
+            if (acct.startsWith('2408') && taxGroupList.length > 0) {
+                const matchedTax =
+                    taxGroupList.find((t) => !usedTaxCodes.has(t.taxCode) && Math.abs(t.vat - lineAmt) <= 2) ||
+                    taxGroupList.find((t) => !usedTaxCodes.has(t.taxCode)) ||
+                    taxGroupList[0];
+                if (matchedTax) {
+                    usedTaxCodes.add(matchedTax.taxCode);
+                    return {
+                        Line_ID: l.Line_ID,
+                        U_HBT_Tercero: cardCode,
+                        U_HBT_Impuesto: matchedTax.taxCode,
+                        U_HBT_Base: Math.round(matchedTax.base * 100) / 100,
+                        U_HBT_TarRet: matchedTax.rate,
+                    };
+                }
+            }
+
+            // Demás líneas (proveedor, gasto, inventario, puente)
+            return {
+                Line_ID: l.Line_ID,
+                U_HBT_Tercero: cardCode,
+                U_HBT_Impuesto: '0',
+                U_HBT_Base: 0,
+                U_HBT_TarRet: 0,
+            };
+        });
+
+        const patchRes = await sapRequestWithRetry(
+            `${baseUrl}/JournalEntries(${transNum})`,
+            {
+                method: 'PATCH',
+                headers: authHeaders,
+                body: JSON.stringify({ JournalEntryLines: updatedLines }),
+            }
+        );
+
+        if (patchRes.status === 204 || patchRes.status === 200) {
+            console.log(`[AutoSAP] ✅ Asiento ${transNum} actualizado con U_HBT_Tercero=${cardCode} y campos HBT en ${updatedLines.length} líneas.`);
+        } else {
+            console.warn(`[AutoSAP] ⚠️ No se pudo actualizar U_HBT_Tercero en asiento ${transNum} (${patchRes.status}): ${JSON.stringify(patchRes.data)}`);
+        }
+    } catch (err: any) {
+        console.warn(`[AutoSAP] ⚠️ Error actualizando campos HBT en asiento ${transNum}:`, err?.message || err);
+    }
+}
+
 async function fallbackADraft(payload: AutoSapPayload, reason: string): Promise<AutoSapResult> {
     console.log(`[AutoSAP] [${payload.nroFactura}] → Preliminar manual (${reason})`);
     const draftRes = await createSapDraft(payload);
@@ -383,10 +527,12 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
 
         let activeWtCodes = rawWtCodes;
         const wtBaseMinMap = new Map<string, number>();
+        const wtRateMap = new Map<string, number>();
+        const wtAccountMap = new Map<string, string>();
         if (rawWtCodes.length > 0) {
             const wtFilter = rawWtCodes.map((c) => `WTCode eq '${c.replace(/'/g, "''")}'`).join(' or ');
             const wtRes = await sapRequestWithRetry(
-                encodeURI(`${baseUrl}/WithholdingTaxCodes?$filter=${wtFilter}&$select=WTCode,Inactive,U_HBT_BasMin,MinimumTaxableAmount`),
+                encodeURI(`${baseUrl}/WithholdingTaxCodes?$filter=${wtFilter}&$select=WTCode,Inactive,U_HBT_BasMin,MinimumTaxableAmount,Rate,Account`),
                 { method: 'GET', headers: authHeaders }
             );
             if (wtRes.status === 200) {
@@ -397,6 +543,8 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                         activeSet.add(code);
                         const baseMin = Number(w.U_HBT_BasMin) || Number(w.MinimumTaxableAmount) || 0;
                         wtBaseMinMap.set(code, baseMin);
+                        wtRateMap.set(code, Number(w.Rate) || 0);
+                        if (w.Account) wtAccountMap.set(code, String(w.Account));
                     }
                 }
                 activeWtCodes = rawWtCodes.filter((c) => activeSet.has(c));
@@ -676,6 +824,11 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
 
         const created = postRes.data;
         console.log(`[AutoSAP] [${nroFactura}] ✅ Contabilizada en SAP: DocEntry=${created.DocEntry}, DocNum=${created.DocNum}, TransNum=${created.TransNum}`);
+
+        // 6.6 Completar campos de localización HBT en el asiento contable (U_HBT_Tercero, U_HBT_Impuesto, U_HBT_Base, U_HBT_TarRet)
+        if (created?.TransNum) {
+            await actualizarCamposHbtEnAsiento(baseUrl, authHeaders, created, cardCode, wtRateMap, wtAccountMap);
+        }
 
         return {
             success: true,
