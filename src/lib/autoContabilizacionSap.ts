@@ -532,7 +532,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         if (rawWtCodes.length > 0) {
             const wtFilter = rawWtCodes.map((c) => `WTCode eq '${c.replace(/'/g, "''")}'`).join(' or ');
             const wtRes = await sapRequestWithRetry(
-                encodeURI(`${baseUrl}/WithholdingTaxCodes?$filter=${wtFilter}&$select=WTCode,Inactive,U_HBT_BasMin,MinimumTaxableAmount,Rate,Account`),
+                encodeURI(`${baseUrl}/WithholdingTaxCodes?$filter=${wtFilter}&$select=WTCode,Inactive,U_HBT_BasMin,MinimumTaxableAmount,BaseAmount,Account`),
                 { method: 'GET', headers: authHeaders }
             );
             if (wtRes.status === 200) {
@@ -543,7 +543,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                         activeSet.add(code);
                         const baseMin = Number(w.U_HBT_BasMin) || Number(w.MinimumTaxableAmount) || 0;
                         wtBaseMinMap.set(code, baseMin);
-                        wtRateMap.set(code, Number(w.Rate) || 0);
+                        wtRateMap.set(code, Number(w.BaseAmount) || 0);
                         if (w.Account) wtAccountMap.set(code, String(w.Account));
                     }
                 }
