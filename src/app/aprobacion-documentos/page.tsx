@@ -534,7 +534,7 @@ export default function SupportDocumentsPage() {
     };
 
     const handleManualSapSync = async (doc: SharePointDocument, isAuto: boolean = false) => {
-        if (!isAuto && !confirm(`¿Estás seguro de crear un documento preliminar en SAP para el documento soporte ${doc.Nro_Factura}?`)) return;
+        if (!isAuto && !confirm(`¿Enviar el documento soporte ${doc.Nro_Factura || doc.id} a SAP? (Se contabilizará definitivo si cumple las reglas, o se creará preliminar).`)) return;
         
         setSyncingId(doc.id.toString());
         try {
@@ -544,11 +544,29 @@ export default function SupportDocumentsPage() {
                 body: JSON.stringify({ invoiceId: doc.id, source: "Documento_Soporte" })
             });
 
-            const data = await res.json();
+            const raw = await res.text();
+            let data: any = null;
+            try {
+                data = JSON.parse(raw);
+            } catch {
+                console.error(`Respuesta no JSON de manual-draft (HTTP ${res.status}):`, raw.slice(0, 300));
+                alert(`❌ SAP no respondió a tiempo o el servidor falló (HTTP ${res.status}). Intenta de nuevo en un momento.`);
+                return;
+            }
+
             if (data.success) {
-                alert(`✅ Preliminar SAP creado exitosamente\nDocEntry: ${data.sap.draftId}`);
+                if (data.sap?.autoPosted) {
+                    const msg = data.sap.alreadyExists
+                        ? `✅ El Documento Soporte ya estaba contabilizado en SAP\nConsecutivo DSE: ${data.sap.docNum || data.sap.invoiceId}`
+                        : `✅ Documento Soporte contabilizado DEFINITIVO en SAP\nConsecutivo DSE: ${data.sap.docNum || data.sap.invoiceId}${data.sap.transNum ? `\nAsiento: ${data.sap.transNum}` : ''}\nPendiente de transmitir a la DIAN en el monitor de SAP.`;
+                    alert(msg);
+                    fetchDocuments(true);
+                } else {
+                    const reasonLine = data.sap?.fallbackReason ? `\nMotivo preliminar: ${data.sap.fallbackReason}` : '';
+                    alert(`✅ Preliminar SAP creado exitosamente\nDocEntry: ${data.sap?.draftId}${reasonLine}`);
+                }
             } else {
-                alert(`❌ Error al crear preliminar SAP: ${data.error}`);
+                alert(`❌ Error al sincronizar con SAP: ${data.error}`);
             }
         } catch (error) {
             console.error("Error manual SAP sync:", error);
