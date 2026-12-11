@@ -26,6 +26,7 @@ export interface AutoSapPayload extends SapDraftPayload {
     anticipoTexto?: string;
     entradasMercancia?: EntradaMercanciaSeleccionada[];
     datosXml?: DatosXmlFactura | null;
+    fechaCreacion?: string | null;
 }
 
 export interface AutoSapResult {
@@ -869,6 +870,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
         itemId,
         proveedorName,
         docCurrency,
+        fechaCreacion,
     } = payload;
 
     // 1. Excluir Anticipos y Compras con Tarjeta
@@ -899,8 +901,30 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
         return fallbackADraft(payload, 'Proveedor no activado en lista de Contabilización Automática');
     }
 
-    // Fecha actual de Colombia (YYYY-MM-DD)
-    const fechaHoy = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
+    // Determinar fecha de contabilización a partir de la fecha_creacion del Documento Soporte
+    const parseFechaColombia = (raw?: string | null): string | null => {
+        if (!raw) return null;
+        const s = String(raw).trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+        const d = new Date(s);
+        if (isNaN(d.getTime())) return null;
+        return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(d);
+    };
+
+    let fechaDocumento = parseFechaColombia(fechaCreacion);
+    if (!fechaDocumento && itemId && !isNaN(Number(itemId))) {
+        try {
+            const { data: dsRow } = await supabaseAdmin
+                .from('Documento_Soporte')
+                .select('fecha_creacion, created_at')
+                .eq('id', Number(itemId))
+                .maybeSingle();
+            fechaDocumento = parseFechaColombia(dsRow?.fecha_creacion || dsRow?.created_at);
+        } catch {}
+    }
+    if (!fechaDocumento) {
+        fechaDocumento = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
+    }
 
     // 4. Autenticar en SAP
     const loginUrl = process.env.SAP_API_URL || 'https://200.7.96.194:50000/b1s/v1/Login';
@@ -1128,12 +1152,12 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
             Series: Number(activeDseSeries.Series),
             CardCode: cardCode,
             NumAtCard: nextNumStr,
-            DocDate: fechaHoy,
-            TaxDate: fechaHoy,
+            DocDate: fechaDocumento,
+            TaxDate: fechaDocumento,
             Comments: finalComments.substring(0, 250),
             U_HBT_MedPag: '10',
             U_HBT_Tipo_Operacion: '10',
-            U_HBT_FecEntEfec: fechaHoy,
+            U_HBT_FecEntEfec: fechaDocumento,
             U_HBT_DocNoTributar: '01-A',
             DocumentLines: documentLines,
         };
@@ -1143,7 +1167,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
         }
 
         console.log(
-            `[AutoSAP-DS] [ID ${itemId}] Contabilizando Documento Soporte (CardCode=${cardCode}, Series=${activeDseSeries.Series}/${activeDseSeries.Name}, Fecha=${fechaHoy}, Base=${docSubtotal}, WT=${wtCodesAplicables.join('+') || 'Sin retención'})...`
+            `[AutoSAP-DS] [ID ${itemId}] Contabilizando Documento Soporte (CardCode=${cardCode}, Series=${activeDseSeries.Series}/${activeDseSeries.Name}, Fecha=${fechaDocumento}, Base=${docSubtotal}, WT=${wtCodesAplicables.join('+') || 'Sin retención'})...`
         );
 
         const postRes = await sapRequestWithRetry(`${baseUrl}/PurchaseInvoices`, {

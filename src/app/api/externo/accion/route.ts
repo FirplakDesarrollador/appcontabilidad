@@ -114,6 +114,7 @@ export async function POST(req: NextRequest) {
         if (isDocSoporte) {
             let consecutivoReal = String(itemId);
             let proveedorReal = "Proveedor Desconocido";
+            let fechaCreacionDoc: string | null = null;
 
             try {
                 const supabaseUpdate: any = {
@@ -140,7 +141,7 @@ export async function POST(req: NextRequest) {
                     .from('Documento_Soporte')
                     .update(supabaseUpdate)
                     .eq('id', Number(itemId))
-                    .select('consecutivo, proveedor')
+                    .select('consecutivo, proveedor, fecha_creacion, created_at')
                     .single();
                 
                 if (supaErr) throw supaErr;
@@ -148,6 +149,7 @@ export async function POST(req: NextRequest) {
                 if (updatedDoc) {
                     if (updatedDoc.consecutivo) consecutivoReal = String(updatedDoc.consecutivo);
                     if (updatedDoc.proveedor) proveedorReal = updatedDoc.proveedor;
+                    fechaCreacionDoc = updatedDoc.fecha_creacion || updatedDoc.created_at || null;
                 }
                 console.log(`Supabase cache updated for Documento_Soporte item ${itemId}`);
             } catch (supaErr) {
@@ -173,7 +175,8 @@ export async function POST(req: NextRequest) {
                         itemId: String(itemId),
                         consecutivo: consecutivoReal,
                         proveedorName: proveedorReal,
-                        seriesName: 'DSE6'
+                        seriesName: 'DSE6',
+                        fechaCreacion: fechaCreacionDoc
                     });
 
                     // Guardar consecutivo asignado por SAP (DSE) SIN cambiar gestion_contabilidad a 'Procesado'

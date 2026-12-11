@@ -54,6 +54,7 @@ export async function POST(req: NextRequest) {
                     "Valor total": String(supaDoc.monto || supaDoc.valor_total || supaDoc.Monto || 0),
                     tiene_anticipo: supaDoc.tiene_anticipo === true || supaDoc.tiene_anticipo === 'true' || supaDoc.tiene_anticipo === 't' || String(supaDoc.tiene_anticipo || '').toLowerCase().includes('con anticipo') || String(supaDoc.tiene_anticipo || '').toLowerCase().includes('tarjeta'),
                     tiene_anticipo_texto: supaDoc.tiene_anticipo ? String(supaDoc.tiene_anticipo) : '',
+                    fecha_creacion: supaDoc.fecha_creacion || supaDoc.created_at || null,
                     Consecutivo: supaDoc.consecutivo || supaDoc.Consecutivo || String(invoiceId)
                 };
                 console.log(`[Manual SAP Draft] Supabase Documento Soporte ${invoiceId} loaded successfully.`);
@@ -350,6 +351,7 @@ export async function POST(req: NextRequest) {
                     consecutivo: consecutivoReal,
                     proveedorName: proveedorReal,
                     seriesName: 'DSE6',
+                    fechaCreacion: invoice.fecha_creacion || null,
                 });
 
                 // Guardar consecutivo DSE asignado por SAP SIN cambiar gestion_contabilidad (queda en Por Procesar hasta transmisión DIAN)
