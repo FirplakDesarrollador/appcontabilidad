@@ -848,3 +848,335 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         }
     }
 }
+
+/**
+ * Contabilización automática en SAP para Documentos Soporte (serie DSE activa, sin IVA / IVADEX).
+ * - Si cumple todas las validaciones: crea PurchaseInvoices definitivo en la serie DSE activa,
+ *   aplica retenciones del tercero respetando U_HBT_BasMin y completa U_HBT_Tercero y campos HBT
+ *   en el asiento contable. El documento queda listo en el Monitor de SGI/HBT como "Pendiente"
+ *   para su transmisión a la DIAN.
+ * - Si no cumple alguna regla o SAP rechaza: cae automáticamente a createSapDraft (preliminar).
+ */
+export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload): Promise<AutoSapResult> {
+    const {
+        nit,
+        total,
+        distribuciones,
+        anticipo,
+        anticipoTexto,
+        observations,
+        nroFactura,
+        itemId,
+        proveedorName,
+        docCurrency,
+    } = payload;
+
+    // 1. Excluir Anticipos y Compras con Tarjeta
+    const anticipoLower = String(anticipoTexto || anticipo || '').toLowerCase();
+    if (
+        anticipo === 't' ||
+        anticipoLower === 'true' ||
+        anticipoLower.includes('con anticipo') ||
+        anticipoLower.includes('tarjeta')
+    ) {
+        return fallbackADraft(payload, 'Documento Soporte con anticipo o pago con tarjeta');
+    }
+
+    // 2. Excluir Moneda Extranjera
+    const moneda = String(docCurrency || 'COP').trim().toUpperCase();
+    if (moneda && moneda !== 'COP' && moneda !== '$') {
+        return fallbackADraft(payload, `Moneda extranjera (${moneda})`);
+    }
+
+    // 3. Excluir Cuenta Puente Proveedores (Documento Soporte es de servicios/gastos directos)
+    if (tieneCuentaPuenteProveedores(distribuciones)) {
+        return fallbackADraft(payload, 'Documento Soporte con Cuenta Puente requiere revisión manual');
+    }
+
+    // Fecha actual de Colombia (YYYY-MM-DD)
+    const fechaHoy = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
+
+    // 4. Autenticar en SAP
+    const loginUrl = process.env.SAP_API_URL || 'https://200.7.96.194:50000/b1s/v1/Login';
+    const baseUrl = loginUrl.replace('/Login', '');
+
+    let password = (process.env.SAP_PASSWORD || '2023Fir#.*').trim();
+    if (password === '2023Fir' || password === '"2023Fir') {
+        password = '2023Fir#.*';
+    }
+
+    let cookieHeader = '';
+    try {
+        const loginRes = await sapRequestWithRetry(loginUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                CompanyDB: (process.env.SAP_COMPANY_DB || 'Firplak_SA').trim(),
+                Password: password,
+                UserName: (process.env.SAP_USERNAME || 'manager').trim(),
+                Language: 23,
+            }),
+        });
+        if (loginRes.status !== 200) {
+            return fallbackADraft(payload, `No se pudo autenticar en SAP (${loginRes.status})`);
+        }
+        const setCookies = loginRes.headers['set-cookie'];
+        cookieHeader = Array.isArray(setCookies)
+            ? setCookies.map((c: string) => c.split(';')[0]).join('; ')
+            : (loginRes.data?.SessionId ? `B1SESSION=${loginRes.data.SessionId}` : '');
+    } catch (err: any) {
+        return fallbackADraft(payload, `Error de login SAP: ${err?.message}`);
+    }
+
+    const authHeaders: Record<string, string> = {
+        Cookie: cookieHeader,
+        'Content-Type': 'application/json',
+    };
+
+    try {
+        // 4.1 Buscar CardCode de proveedor en SAP (priorizar AC para Documentos Soporte)
+        const { nitFilter, allowedNumericNits } = construirVariantesNit(nit);
+        const bpUrl = `${baseUrl}/BusinessPartners?$filter=CardType eq 'cSupplier' and Valid eq 'tYES' and ${nitFilter}&$select=CardCode,CardName,FederalTaxID,SubjectToWithholdingTax,BPWithholdingTaxCollection`;
+        const bpRes = await sapRequestWithRetry(encodeURI(bpUrl), { method: 'GET', headers: authHeaders });
+        if (bpRes.status !== 200) {
+            return fallbackADraft(payload, `Error consultando proveedor en SAP (${bpRes.status})`);
+        }
+
+        const bps: any[] = (bpRes.data?.value || []).filter((bp: any) => {
+            const fedNum = String(bp.FederalTaxID || '').replace(/\D/g, '');
+            const codeNum = String(bp.CardCode || '').split('-')[0].replace(/\D/g, '');
+            return allowedNumericNits.has(fedNum) || allowedNumericNits.has(codeNum) || !fedNum;
+        });
+
+        if (bps.length === 0) {
+            return fallbackADraft(payload, `Proveedor con NIT ${nit} no encontrado en SAP`);
+        }
+
+        const selectedBp = bps.find((b) => String(b.CardCode).startsWith('AC')) || bps[0];
+        const cardCode = String(selectedBp.CardCode);
+        const cardName = String(selectedBp.CardName || proveedorName || 'N/A');
+
+        // 4.2 Anti-duplicado por ID del Documento Soporte en Comments
+        if (itemId) {
+            const dupRes = await sapRequestWithRetry(
+                encodeURI(`${baseUrl}/PurchaseInvoices?$filter=CardCode eq '${cardCode.replace(/'/g, "''")}' and Cancelled eq 'tNO' and contains(Comments,'ID: ${String(itemId).replace(/'/g, "''")}')&$select=DocEntry,DocNum,TransNum`),
+                { method: 'GET', headers: authHeaders }
+            );
+            if (dupRes.status === 200 && (dupRes.data?.value || []).length > 0) {
+                const existing = dupRes.data.value[0];
+                console.log(`[AutoSAP-DS] [ID ${itemId}] Ya existe contabilizado en SAP (DocEntry=${existing.DocEntry}, DocNum=${existing.DocNum})`);
+                return {
+                    success: true,
+                    autoPosted: true,
+                    alreadyExists: true,
+                    invoiceId: existing.DocEntry,
+                    docNum: existing.DocNum,
+                    transNum: existing.TransNum,
+                    cardCode,
+                };
+            }
+        }
+
+        // 4.3 Obtener última serie DSE activa (objeto 18)
+        const seriesRes = await sapRequestWithRetry(`${baseUrl}/SeriesService_GetDocumentSeries`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({ DocumentTypeParams: { Document: '18' } }),
+        });
+        const dseSeriesList = (seriesRes.data?.value || [])
+            .filter((s: any) => s.Locked !== 'tYES' && (String(s.Prefix || '').toUpperCase() === 'DSE' || /^DSE/i.test(String(s.Name || ''))))
+            .sort((a: any, b: any) => Number(b.Series) - Number(a.Series));
+
+        const activeDseSeries = dseSeriesList[0];
+        if (!activeDseSeries?.Series) {
+            return fallbackADraft(payload, 'No se encontró una serie DSE activa en SAP');
+        }
+
+        // 4.4 Validar retenciones del tercero en SAP
+        const rawWtCodes: string[] = Array.from(
+            new Set(
+                (selectedBp.BPWithholdingTaxCollection || [])
+                    .map((w: any) => String(w.WTCode || '').trim())
+                    .filter(Boolean)
+            )
+        );
+
+        let activeWtCodes = rawWtCodes;
+        const wtBaseMinMap = new Map<string, number>();
+        const wtRateMap = new Map<string, number>();
+        const wtAccountMap = new Map<string, string>();
+        if (rawWtCodes.length > 0) {
+            const wtFilter = rawWtCodes.map((c) => `WTCode eq '${c.replace(/'/g, "''")}'`).join(' or ');
+            const wtRes = await sapRequestWithRetry(
+                encodeURI(`${baseUrl}/WithholdingTaxCodes?$filter=${wtFilter}&$select=WTCode,Inactive,U_HBT_BasMin,MinimumTaxableAmount,BaseAmount,Account`),
+                { method: 'GET', headers: authHeaders }
+            );
+            if (wtRes.status === 200) {
+                const activeSet = new Set<string>();
+                for (const w of wtRes.data?.value || []) {
+                    if (w.Inactive !== 'tYES') {
+                        const code = String(w.WTCode);
+                        activeSet.add(code);
+                        const baseMin = Number(w.U_HBT_BasMin) || Number(w.MinimumTaxableAmount) || 0;
+                        wtBaseMinMap.set(code, baseMin);
+                        wtRateMap.set(code, Number(w.BaseAmount) || 0);
+                        if (w.Account) wtAccountMap.set(code, String(w.Account));
+                    }
+                }
+                activeWtCodes = rawWtCodes.filter((c) => activeSet.has(c));
+            }
+        }
+
+        const rfCodes = activeWtCodes.filter(esReteFuentePermitida);
+        const icaCodes = activeWtCodes.filter(esReteIcaPermitida);
+        const otherCodes = activeWtCodes.filter((c) => !esReteFuentePermitida(c) && !esReteIcaPermitida(c));
+
+        const combinacionPermitida =
+            otherCodes.length === 0 &&
+            (activeWtCodes.length === 0 ||
+                activeWtCodes.length === 1 ||
+                (activeWtCodes.length === 2 && rfCodes.length === 1 && icaCodes.length === 1));
+
+        if (!combinacionPermitida) {
+            return fallbackADraft(
+                payload,
+                `Combinación de retenciones requiere revisión manual (${activeWtCodes.join(', ')})`
+            );
+        }
+
+        // 4.5 Mapear líneas contra Articulos y Centro_costos (siempre TaxCode = 'IVADEX' en Documento Soporte)
+        const [articulosRes, ccRes] = await Promise.all([
+            supabaseAdmin.from('Articulos').select('ItemCode, Dscription, TaxCode, AcctCode'),
+            supabaseAdmin.from('Centro_costos').select('codigo, "Título"'),
+        ]);
+        const articulos = articulosRes.data || [];
+        const ccCatalog = ccRes.data || [];
+
+        const documentLines: any[] = [];
+        let linesTotal = 0;
+
+        for (const dist of distribuciones || []) {
+            const rawAccount = String(dist.cuenta || '').trim();
+            const acctMatch = rawAccount.match(/^(\d+)/);
+            const accountCode = acctMatch ? acctMatch[1] : rawAccount;
+            const mapped = articulos.find((a: any) => String(a.AcctCode) === String(accountCode));
+            if (!mapped || !mapped.ItemCode) {
+                return fallbackADraft(payload, `Cuenta ${accountCode} sin artículo asociado en Supabase`);
+            }
+
+            const rawCC = String(dist.centroCosto || dist.centroCostos || '').trim();
+            let costCenter = '';
+            if (rawCC && !rawCC.toLowerCase().includes('no aplica') && !rawCC.toLowerCase().startsWith('n/a')) {
+                const matchedCC = ccCatalog.find(
+                    (c: any) =>
+                        `${c.codigo ? c.codigo + ' - ' : ''}${c['Título']}` === rawCC ||
+                        c.codigo === rawCC.split(' - ')[0]?.trim()
+                );
+                costCenter = matchedCC?.codigo || rawCC.split(' - ')[0]?.trim() || '';
+            }
+
+            const numericValor = Number(dist.valor) || 0;
+            linesTotal += numericValor;
+            documentLines.push({
+                ItemCode: String(mapped.ItemCode).substring(0, 50),
+                ItemDescription: String(mapped.Dscription || `DOCUMENTO SOPORTE ${itemId || ''}`).substring(0, 100),
+                AccountCode: String(mapped.AcctCode || accountCode).substring(0, 50),
+                ...(costCenter
+                    ? {
+                          CostingCode: String(costCenter).substring(0, 8),
+                          U_CentroCostos: String(costCenter).substring(0, 30),
+                      }
+                    : {}),
+                Quantity: 1,
+                UnitPrice: numericValor,
+                LineTotal: numericValor,
+                TaxCode: 'IVADEX',
+                WTLiable: 'tYES',
+            });
+        }
+
+        if (documentLines.length === 0) {
+            return fallbackADraft(payload, 'Documento Soporte sin líneas de distribución válidas');
+        }
+
+        const docSubtotal = linesTotal > 0 ? linesTotal : (Number(total) || 0);
+
+        // Filtrar retenciones según la base mínima configurada en SAP (U_HBT_BasMin)
+        const wtCodesAplicables = activeWtCodes.filter((code) => {
+            const baseMin = wtBaseMinMap.get(code) || 0;
+            return baseMin <= 0 || docSubtotal >= baseMin;
+        });
+
+        if (wtCodesAplicables.length === 0) {
+            for (const line of documentLines) {
+                line.WTLiable = 'tNO';
+            }
+        }
+
+        // 4.6 Crear Documento Soporte definitivo en SAP (POST /PurchaseInvoices con serie DSE)
+        const nextNumStr = String(activeDseSeries.NextNumber || nroFactura || itemId || '').substring(0, 100);
+        const finalComments = `Proveedor: ${cardName} | Documento Soporte | ID: ${itemId || 'N/A'} | Contabilización Automática | Obs: ${observations || ''}`;
+
+        const invoiceBody: any = {
+            DocType: 'dDocument_Items',
+            Series: Number(activeDseSeries.Series),
+            CardCode: cardCode,
+            NumAtCard: nextNumStr,
+            DocDate: fechaHoy,
+            TaxDate: fechaHoy,
+            Comments: finalComments.substring(0, 250),
+            U_HBT_MedPag: '10',
+            U_HBT_Tipo_Operacion: '10',
+            U_HBT_FecEntEfec: fechaHoy,
+            U_HBT_DocNoTributar: '01-A',
+            DocumentLines: documentLines,
+        };
+
+        if (wtCodesAplicables.length > 0) {
+            invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => ({ WTCode }));
+        }
+
+        console.log(
+            `[AutoSAP-DS] [ID ${itemId}] Contabilizando Documento Soporte (CardCode=${cardCode}, Series=${activeDseSeries.Series}/${activeDseSeries.Name}, Fecha=${fechaHoy}, Base=${docSubtotal}, WT=${wtCodesAplicables.join('+') || 'Sin retención'})...`
+        );
+
+        const postRes = await sapRequestWithRetry(`${baseUrl}/PurchaseInvoices`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify(invoiceBody),
+        });
+
+        if (postRes.status !== 201 && postRes.status !== 200) {
+            const sapErr = postRes.data?.error?.message?.value || JSON.stringify(postRes.data);
+            console.warn(`[AutoSAP-DS] [ID ${itemId}] SAP rechazó Documento Soporte (${postRes.status}): ${sapErr}. Cayendo a preliminar.`);
+            await sapRequest(`${baseUrl}/Logout`, { method: 'POST', headers: { Cookie: cookieHeader } }).catch(() => {});
+            cookieHeader = '';
+            return fallbackADraft(payload, `SAP rechazó Documento Soporte: ${sapErr}`);
+        }
+
+        const created = postRes.data;
+        console.log(`[AutoSAP-DS] [ID ${itemId}] ✅ Documento Soporte contabilizado en SAP: DocEntry=${created.DocEntry}, DocNum=${created.DocNum}, TransNum=${created.TransNum}`);
+
+        // 4.7 Actualizar U_HBT_Tercero y campos HBT en el asiento contable
+        if (created?.TransNum) {
+            await actualizarCamposHbtEnAsiento(baseUrl, authHeaders, created, cardCode, wtRateMap, wtAccountMap);
+        }
+
+        return {
+            success: true,
+            autoPosted: true,
+            invoiceId: created.DocEntry,
+            docNum: created.DocNum,
+            transNum: created.TransNum,
+            cardCode,
+            wtCode: wtCodesAplicables.length > 0 ? wtCodesAplicables.join(' + ') : null,
+        };
+    } finally {
+        if (cookieHeader) {
+            await sapRequest(`${baseUrl}/Logout`, {
+                method: 'POST',
+                headers: { Cookie: cookieHeader },
+            }).catch(() => {});
+        }
+    }
+}

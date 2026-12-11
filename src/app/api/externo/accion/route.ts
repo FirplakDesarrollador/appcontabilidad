@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createSapDraft } from '@/lib/sap';
-import { procesarContabilizacionOSapDraft } from '@/lib/autoContabilizacionSap';
+import { procesarContabilizacionOSapDraft, procesarDocumentoSoporteOSapDraft } from '@/lib/autoContabilizacionSap';
 import { createClient } from '@supabase/supabase-js';
 import { obtenerCentrosCostoInvalidos } from '@/lib/validarCentrosCosto';
 import { validarObservacionRechazo } from '@/lib/validarObservacionRechazo';
@@ -155,25 +155,39 @@ export async function POST(req: NextRequest) {
                 throw new Error('Error al actualizar Documento Soporte en Supabase');
             }
 
-            // Trigger SAP Draft Creation on Approval
-            let sapResult = null;
+            // Trigger SAP Auto-Posting (or Draft fallback) on Approval
+            let sapResult: any = null;
             if (action === 'Aprobado') {
                 try {
-                    console.log(`Externo Accion: Triggering SAP Draft for item ${itemId} (Consecutivo: ${consecutivoReal})...`);
+                    console.log(`Externo Accion: Triggering SAP Auto/Draft for Documento Soporte ${itemId} (Consecutivo: ${consecutivoReal})...`);
 
-                    sapResult = await createSapDraft({
+                    sapResult = await procesarDocumentoSoporteOSapDraft({
                         nit: nit || "",
                         total: cleanValor !== null ? cleanValor : (valor || "0"),
                         distribuciones: distribuciones || [],
                         anticipo: anticipo === 'Con anticipo' ? 't' : 'f',
+                        anticipoTexto: anticipo ? String(anticipo) : '',
                         observations: observaciones || 'Aprobado vía portal externo',
                         nroFactura: nroFactura || itemId,
                         docTypeDesc: 'DOCUMENTO SOPORTE',
                         itemId: String(itemId),
                         consecutivo: consecutivoReal,
                         proveedorName: proveedorReal,
-                        seriesName: 'DSE3'
+                        seriesName: 'DSE6'
                     });
+
+                    // Guardar consecutivo asignado por SAP (DSE) SIN cambiar gestion_contabilidad a 'Procesado'
+                    // (contabilidad lo marca como Procesado después de transmitirlo a la DIAN en el monitor de SAP)
+                    if (sapResult?.success && sapResult?.autoPosted && sapResult?.docNum) {
+                        await supabase
+                            .from('Documento_Soporte')
+                            .update({
+                                consecutivo: String(sapResult.docNum),
+                                DigitadoPor: 'Contabilización Automática',
+                                updated_at: new Date().toISOString(),
+                            })
+                            .eq('id', Number(itemId));
+                    }
                 } catch (sapErr: any) {
                     console.error('Failed to trigger SAP Draft registration:', sapErr.message);
                     sapResult = { success: false, error: sapErr.message };

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { getSharePointInvoiceById, getSharePointItemById } from '@/lib/sharepoint';
 import { createSapDraft } from '@/lib/sap';
-import { procesarContabilizacionOSapDraft } from '@/lib/autoContabilizacionSap';
+import { procesarContabilizacionOSapDraft, procesarDocumentoSoporteOSapDraft } from '@/lib/autoContabilizacionSap';
 import { normalizarEntradasMercancia } from '@/lib/cuentaPuente';
 
 export const dynamic = 'force-dynamic';
@@ -52,7 +52,8 @@ export async function POST(req: NextRequest) {
                     Observaciones: supaDoc.observaciones || supaDoc.Observaciones || 'Sincronización manual desde portal de aprobación',
                     centro_costos: supaDoc.centro_costos || supaDoc.tablaCostos || passedCC || "[]",
                     "Valor total": String(supaDoc.monto || supaDoc.valor_total || supaDoc.Monto || 0),
-                    tiene_anticipo: supaDoc.tiene_anticipo === true || supaDoc.tiene_anticipo === 'true' || supaDoc.tiene_anticipo === 't' || supaDoc.tiene_anticipo === 'Con anticipo',
+                    tiene_anticipo: supaDoc.tiene_anticipo === true || supaDoc.tiene_anticipo === 'true' || supaDoc.tiene_anticipo === 't' || String(supaDoc.tiene_anticipo || '').toLowerCase().includes('con anticipo') || String(supaDoc.tiene_anticipo || '').toLowerCase().includes('tarjeta'),
+                    tiene_anticipo_texto: supaDoc.tiene_anticipo ? String(supaDoc.tiene_anticipo) : '',
                     Consecutivo: supaDoc.consecutivo || supaDoc.Consecutivo || String(invoiceId)
                 };
                 console.log(`[Manual SAP Draft] Supabase Documento Soporte ${invoiceId} loaded successfully.`);
@@ -330,6 +331,43 @@ export async function POST(req: NextRequest) {
                     success: true,
                     message: sapResult.autoPosted
                         ? 'Factura contabilizada automáticamente en SAP'
+                        : 'Documento preliminar creado exitosamente en SAP',
+                    sap: sapResult,
+                });
+            }
+
+            if (source === 'Documento_Soporte') {
+                sapResult = await procesarDocumentoSoporteOSapDraft({
+                    nit: invoice.Nit!,
+                    total: invoice["Valor total"]!,
+                    distribuciones: distribuciones,
+                    anticipo: invoice.tiene_anticipo ? 't' : 'f',
+                    anticipoTexto: invoice.tiene_anticipo_texto || '',
+                    observations: invoice.Observaciones || 'Sincronización manual desde portal de aprobación',
+                    nroFactura: invoice.Nro_Factura!,
+                    docTypeDesc: 'DOCUMENTO SOPORTE',
+                    itemId: String(invoiceId),
+                    consecutivo: consecutivoReal,
+                    proveedorName: proveedorReal,
+                    seriesName: 'DSE6',
+                });
+
+                // Guardar consecutivo DSE asignado por SAP SIN cambiar gestion_contabilidad (queda en Por Procesar hasta transmisión DIAN)
+                if (sapResult.success && sapResult.autoPosted && sapResult.docNum && !isNaN(Number(invoiceId))) {
+                    await supabase
+                        .from('Documento_Soporte')
+                        .update({
+                            consecutivo: String(sapResult.docNum),
+                            DigitadoPor: 'Contabilización Automática',
+                            updated_at: new Date().toISOString(),
+                        })
+                        .eq('id', Number(invoiceId));
+                }
+
+                return NextResponse.json({
+                    success: true,
+                    message: sapResult.autoPosted
+                        ? `Documento Soporte contabilizado en SAP (DSE ${sapResult.docNum}). Pendiente de transmitir a la DIAN en el monitor de SAP.`
                         : 'Documento preliminar creado exitosamente en SAP',
                     sap: sapResult,
                 });
