@@ -369,7 +369,7 @@ async function extraerDatosDePdfFallback(itemId?: string | number): Promise<Dato
 
         // 1. Buscar fecha de emisión (etiqueta explícita en la misma línea o la siguiente)
         let fechaEmision: string | null = null;
-        const fechaLabelRe = /(?:fecha\s*(?:de\s*)?(?:emisi[oó]n|generaci[oó]n|expedici[oó]n|factura|documento|elaboraci[oó]n)|\b(?:generaci[oó]n|expedici[oó]n|emisi[oó]n)\b)/i;
+        const fechaLabelRe = /(?:fecha\s*(?:de\s*)?(?:emisi[oó]n|generaci[oó]n|expedici[oó]n|factura|documento|elaboraci[oó]n)|(?:generaci[oó]n|expedici[oó]n|emisi[oó]n))/i;
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
             if (fechaLabelRe.test(line) && !/vencimiento|resoluci[oó]n|autorizaci[oó]n|vigencia/i.test(line)) {
