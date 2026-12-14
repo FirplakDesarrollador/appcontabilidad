@@ -11,6 +11,8 @@ import {
     normalizarEntradasMercancia,
     type EntradaMercanciaSeleccionada,
 } from '@/lib/cuentaPuente';
+import { fetchSharePointFileByDirectUrl } from '@/lib/sharepoint';
+import { PdfReader } from 'pdfreader';
 
 export interface DatosXmlFactura {
     fecha_emision?: string | null;
@@ -214,6 +216,190 @@ async function consultarDatosXmlEnFacture(nroFactura: string, nit?: string, item
         return result;
     } catch (e) {
         console.warn('[AutoSAP] Error consultando XML en Facture:', e);
+        return null;
+    }
+}
+
+function parseMontoColombiano(raw: string): number | null {
+    const cleaned = String(raw || '').replace(/[^\d.,]/g, '').trim();
+    if (!cleaned) return null;
+    const lastComma = cleaned.lastIndexOf(',');
+    const lastDot = cleaned.lastIndexOf('.');
+    let normalized = cleaned;
+    if (lastComma > lastDot) {
+        // Formato 1.234.567,89
+        normalized = cleaned.replace(/\./g, '').replace(',', '.');
+    } else if (lastDot > lastComma) {
+        // Si hay 3 dígitos tras el punto y sin coma, puede ser separador de miles (ej. 1.234.567)
+        const afterDot = cleaned.slice(lastDot + 1);
+        if (afterDot.length === 3 && !cleaned.includes(',')) {
+            normalized = cleaned.replace(/\./g, '');
+        } else {
+            normalized = cleaned.replace(/,/g, '');
+        }
+    } else if (lastComma !== -1) {
+        const afterComma = cleaned.slice(lastComma + 1);
+        normalized = afterComma.length === 3 ? cleaned.replace(/,/g, '') : cleaned.replace(',', '.');
+    }
+    const n = Number(normalized);
+    return isNaN(n) ? null : Math.round(n * 100) / 100;
+}
+
+function normalizarFechaExtraida(raw: string): string | null {
+    const s = String(raw || '').trim();
+    const currentYear = new Date().getFullYear();
+
+    // YYYY-MM-DD o YYYY/MM/DD
+    let m = s.match(/\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b/);
+    if (m) {
+        const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+        if (y >= 2024 && y <= currentYear + 1 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+            return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        }
+    }
+
+    // DD/MM/YYYY o DD-MM-YYYY
+    m = s.match(/\b(\d{1,2})[-/](\d{1,2})[-/](20\d{2})\b/);
+    if (m) {
+        const d = Number(m[1]), mo = Number(m[2]), y = Number(m[3]);
+        if (y >= 2024 && y <= currentYear + 1 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+            return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        }
+    }
+
+    // DD MMM YYYY (español)
+    const meses: Record<string, number> = {
+        ene: 1, feb: 2, mar: 3, abr: 4, may: 5, jun: 6,
+        jul: 7, ago: 8, sep: 9, sept: 9, oct: 10, nov: 11, dic: 12,
+    };
+    m = s.match(/\b(\d{1,2})\s*(?:de\s*)?([a-záéíóú]{3,10})\.?\s*(?:de\s*)?(20\d{2})\b/i);
+    if (m) {
+        const d = Number(m[1]);
+        const moKey = m[2].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(0, 4);
+        const mo = meses[moKey] || meses[moKey.slice(0, 3)];
+        const y = Number(m[3]);
+        if (mo && y >= 2024 && y <= currentYear + 1 && d >= 1 && d <= 31) {
+            return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        }
+    }
+
+    return null;
+}
+
+/**
+ * Plan B: si una factura no tiene XML en Facture, lee el PDF adjunto de Registro_Facturas
+ * para extraer la fecha de emisión y el IVA. Si el PDF es escaneado o ambiguo, devuelve null.
+ */
+async function extraerDatosDePdfFallback(itemId?: string | number): Promise<DatosXmlFactura | null> {
+    if (!itemId || isNaN(Number(itemId))) return null;
+
+    try {
+        const { data: row } = await supabaseAdmin
+            .from('Registro_Facturas')
+            .select('fp, documentos, datos_xml')
+            .eq('ID', Number(itemId))
+            .maybeSingle();
+
+        const rawUrl = String(row?.fp || row?.documentos || '').trim();
+        if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return null;
+
+        let pdfBuffer: Buffer | null = null;
+        if (rawUrl.includes('sharepoint.com')) {
+            const spFile = await fetchSharePointFileByDirectUrl(rawUrl);
+            if (spFile?.buffer) pdfBuffer = Buffer.from(spFile.buffer);
+        } else {
+            const res = await fetch(rawUrl);
+            if (res.ok) {
+                const ab = await res.arrayBuffer();
+                if (ab.byteLength > 100) pdfBuffer = Buffer.from(ab);
+            }
+        }
+        if (!pdfBuffer) return null;
+
+        // Extraer líneas ordenadas por página, Y y X usando PdfReader
+        const lines: string[] = await new Promise((resolve) => {
+            const pages: Array<Map<number, Array<{ x: number; text: string }>>> = [];
+            let currentPage = new Map<number, Array<{ x: number; text: string }>>();
+
+            new PdfReader().parseBuffer(pdfBuffer!, (err: any, item: any) => {
+                if (err) {
+                    resolve([]);
+                    return;
+                }
+                if (!item) {
+                    if (currentPage.size > 0) pages.push(currentPage);
+                    const allLines: string[] = [];
+                    for (const pageMap of pages) {
+                        const ys = Array.from(pageMap.keys()).sort((a, b) => a - b);
+                        for (const y of ys) {
+                            const rowItems = pageMap.get(y)!.sort((a, b) => a.x - b.x);
+                            const lineText = rowItems.map((i) => i.text).join(' ').replace(/\s+/g, ' ').trim();
+                            if (lineText) allLines.push(lineText);
+                        }
+                    }
+                    resolve(allLines);
+                    return;
+                }
+                if (item.page) {
+                    if (currentPage.size > 0) pages.push(currentPage);
+                    currentPage = new Map();
+                } else if (item.text) {
+                    const yKey = Math.round(item.y * 2) / 2;
+                    const arr = currentPage.get(yKey) || [];
+                    arr.push({ x: item.x, text: item.text });
+                    currentPage.set(yKey, arr);
+                }
+            });
+        });
+
+        if (lines.length === 0) return null;
+
+        // 1. Buscar fecha de emisión (etiqueta explícita en la misma línea o la siguiente)
+        let fechaEmision: string | null = null;
+        const fechaLabelRe = /fecha\s*(?:de\s*)?(?:emisi[oó]n|generaci[oó]n|expedici[oó]n|factura|documento|elaboraci[oó]n)/i;
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            if (fechaLabelRe.test(line) && !/vencimiento/i.test(line.split(fechaLabelRe)[0] || '')) {
+                // Tomar el texto a partir de la etiqueta para evitar fechas anteriores en la misma línea
+                const matchIdx = line.search(fechaLabelRe);
+                const tail = line.slice(matchIdx);
+                fechaEmision = normalizarFechaExtraida(tail);
+                if (!fechaEmision && i + 1 < lines.length) {
+                    fechaEmision = normalizarFechaExtraida(lines[i + 1]);
+                }
+                if (fechaEmision) break;
+            }
+        }
+
+        // 2. Buscar valor de IVA (evitando ReteIVA / IVA retenido)
+        let ivaExtraido: number | null = null;
+        const ivaLabelRe = /(?:^|\s)(?:total\s*)?i\.?v\.?a\.?(?:\s*\(?\s*\d{1,2}(?:[.,]\d+)?\s*%?\s*\)?)?\s*[:$]?\s*([\d.,]+)/i;
+        for (let i = lines.length - 1; i >= 0; i--) {
+            const line = lines[i];
+            if (/rete\s*iva|iva\s*retenido|retenci[oó]n\s*(?:de\s*)?iva|responsable\s*de\s*iva|no\s*responsable/i.test(line)) {
+                continue;
+            }
+            const m = line.match(ivaLabelRe);
+            if (m?.[1]) {
+                const parsed = parseMontoColombiano(m[1]);
+                if (parsed !== null && parsed >= 0) {
+                    ivaExtraido = parsed;
+                    break;
+                }
+            }
+        }
+
+        if (!fechaEmision && ivaExtraido === null) return null;
+
+        const pdfMeta: DatosXmlFactura = {
+            fecha_emision: fechaEmision,
+            iva: ivaExtraido,
+            moneda: 'COP',
+        };
+        console.log(`[AutoSAP] 📄 Fallback PDF (ID ${itemId}): fecha_emision=${fechaEmision}, iva=${ivaExtraido}`);
+        return pdfMeta;
+    } catch (e: any) {
+        console.warn(`[AutoSAP] Error en fallback PDF para ID ${itemId}:`, e?.message || e);
         return null;
     }
 }
@@ -426,7 +612,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         return fallbackADraft(payload, 'Proveedor no activado en lista de Contabilización Automática');
     }
 
-    // 5. Obtener metadatos XML (si no estaban guardados en datos_xml, consultar en vivo a Facture)
+    // 5. Obtener metadatos XML (si no estaban guardados en datos_xml, consultar en vivo a Facture y luego fallback PDF)
     let xmlMeta: DatosXmlFactura | null = datosXml || null;
     if (!xmlMeta?.fecha_emision || xmlMeta.iva === null || xmlMeta.iva === undefined) {
         const fetchedXml = await consultarDatosXmlEnFacture(nroFactura, nit, itemId);
@@ -435,6 +621,23 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 ...fetchedXml,
                 ...(xmlMeta?.fecha_emision ? { fecha_emision: xmlMeta.fecha_emision } : {}),
             };
+        }
+    }
+
+    if (!xmlMeta?.fecha_emision || xmlMeta.iva === null || xmlMeta.iva === undefined) {
+        const pdfMeta = await extraerDatosDePdfFallback(itemId);
+        if (pdfMeta) {
+            xmlMeta = {
+                ...(xmlMeta || {}),
+                fecha_emision: xmlMeta?.fecha_emision || pdfMeta.fecha_emision || null,
+                iva: (xmlMeta?.iva !== null && xmlMeta?.iva !== undefined) ? xmlMeta.iva : (pdfMeta.iva ?? null),
+                moneda: xmlMeta?.moneda || pdfMeta.moneda || 'COP',
+            };
+            if (itemId && !isNaN(Number(itemId))) {
+                try {
+                    await supabaseAdmin.from('Registro_Facturas').update({ datos_xml: xmlMeta }).eq('ID', Number(itemId));
+                } catch {}
+            }
         }
     }
 
@@ -448,7 +651,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         ? xmlMeta.fecha_emision
         : null;
     if (!fechaEmision) {
-        return fallbackADraft(payload, 'Sin fecha de emisión en XML');
+        return fallbackADraft(payload, 'Sin fecha de emisión en XML ni PDF');
     }
 
     // 6. Autenticar en SAP y validar tercero, retenciones, duplicados y líneas

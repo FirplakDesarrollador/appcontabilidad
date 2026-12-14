@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { createSapDraft } from '@/lib/sap';
+import { procesarContabilizacionOSapDraft } from '@/lib/autoContabilizacionSap';
+import { normalizarEntradasMercancia } from '@/lib/cuentaPuente';
 
 export const maxDuration = 120; // Los eventos Facture (token + LDF + RECEIVEGOODS + ACCEPT) pueden tardar más que el límite por defecto
 
@@ -23,7 +24,7 @@ export async function POST(req: NextRequest) {
         // 1. Fetch invoice data from Supabase (fuente de verdad)
         const { data: invoice, error: fetchError } = await supabase
             .from('Registro_Facturas')
-            .select('Nro_Factura, Proveedor, Nit, Consecutivo, Responsable_de_Autorizar, Observaciones, centro_costos, Valor_total, tiene_anticipo')
+            .select('Nro_Factura, Proveedor, Nit, Consecutivo, Responsable_de_Autorizar, Observaciones, centro_costos, Valor_total, tiene_anticipo, datos_xml')
             .eq('ID', id)
             .single();
 
@@ -49,34 +50,69 @@ export async function POST(req: NextRequest) {
         const consecutivoReal = invoice.Consecutivo || id;
         const proveedorReal = invoice.Proveedor || "Proveedor Desconocido";
 
-        // 3. Trigger SAP Draft on Approval
-        let sapResult = null;
+        // 3. Trigger SAP Auto-Posting (or Draft fallback) on Approval
+        let sapResult: any = null;
         if (action === 'Aprobado') {
-            console.log(`Public Action: Triggering SAP Draft for invoice ${invoice.Nro_Factura}`);
+            console.log(`Public Action: Triggering SAP Auto/Draft for invoice ${invoice.Nro_Factura}`);
 
-            let distribuciones = [];
+            let distribuciones: any[] = [];
             try {
-                distribuciones = typeof invoice.centro_costos === 'string' 
-                    ? JSON.parse(invoice.centro_costos) 
+                distribuciones = typeof invoice.centro_costos === 'string'
+                    ? JSON.parse(invoice.centro_costos)
                     : (invoice.centro_costos || []);
             } catch (e) {
                 console.error("Error parsing centro_costos for SAP:", e);
             }
 
             try {
-                sapResult = await createSapDraft({
+                let entradas = normalizarEntradasMercancia(
+                    (Array.isArray(distribuciones) ? distribuciones : []).flatMap((d: any) =>
+                        Array.isArray(d?.entradasMercancia) ? d.entradasMercancia : []
+                    )
+                );
+                if (entradas.length === 0 && invoice.Observaciones) {
+                    const matches = Array.from(String(invoice.Observaciones).matchAll(/\bIR\s*#?\s*(\d{4,7})\b/gi));
+                    if (matches.length > 0) {
+                        entradas = normalizarEntradasMercancia(matches.map((m) => m[1]));
+                    }
+                }
+
+                const anticipoRaw = invoice.tiene_anticipo ? String(invoice.tiene_anticipo) : '';
+                const tieneAnticipoBool =
+                    invoice.tiene_anticipo === 't' ||
+                    invoice.tiene_anticipo === true ||
+                    anticipoRaw.toLowerCase() === 'true' ||
+                    anticipoRaw.toLowerCase().includes('con anticipo') ||
+                    anticipoRaw.toLowerCase().includes('tarjeta');
+
+                sapResult = await procesarContabilizacionOSapDraft({
                     nit: invoice.Nit!,
                     total: invoice["Valor_total"]!,
                     distribuciones: distribuciones,
-                    anticipo: invoice.tiene_anticipo ? 't' : 'f',
+                    entradasMercancia: entradas,
+                    anticipo: tieneAnticipoBool ? 't' : 'f',
+                    anticipoTexto: anticipoRaw,
                     observations: invoice.Observaciones || 'Aprobado vía link rápido',
                     nroFactura: invoice.Nro_Factura!,
                     itemId: String(id),
                     consecutivo: consecutivoReal,
-                    proveedorName: proveedorReal
+                    proveedorName: proveedorReal,
+                    datosXml: invoice.datos_xml || null,
                 });
+
+                if (sapResult.success && sapResult.autoPosted) {
+                    await supabase
+                        .from('Registro_Facturas')
+                        .update({
+                            Gestion_Contabilidad: 'Procesado',
+                            FechaProcesado: new Date().toISOString(),
+                            DigitadoPor: 'Contabilización Automática',
+                            updated_at: new Date().toISOString(),
+                        })
+                        .eq('ID', id);
+                }
             } catch (sapErr: any) {
-                console.error('Failed to trigger SAP Draft registration:', sapErr.message);
+                console.error('Failed to trigger SAP Auto/Draft registration:', sapErr.message);
                 sapResult = { success: false, error: sapErr.message };
 
                 // LOG ERROR TO SUPABASE
@@ -93,7 +129,7 @@ export async function POST(req: NextRequest) {
                 }
             }
         }
-        
+
         // 4. Enviar Notificación por Webhook de Power Automate
         if (action === 'Aprobado' || action === 'Rechazado') {
             try {
@@ -123,8 +159,8 @@ export async function POST(req: NextRequest) {
             }
         }
 
-        return NextResponse.json({ 
-            success: true, 
+        return NextResponse.json({
+            success: true,
             consecutivo: consecutivoReal,
             sap: sapResult,
             facture: factureResult
@@ -134,4 +170,3 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, error: error.message }, { status: 500 });
     }
 }
-
