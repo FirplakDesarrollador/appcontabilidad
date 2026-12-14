@@ -1011,11 +1011,26 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             `[AutoSAP] [${nroFactura}] Contabilizando factura definitiva (CardCode=${cardCode}, DocDate=${fechaEmision}, Base=${invoiceSubtotal}, WT=${wtCodesAplicables.join('+') || 'Sin retención'}, Puente=${isCuentaPuente})...`
         );
 
-        const postRes = await sapRequestWithRetry(`${baseUrl}/PurchaseInvoices`, {
+        let postRes = await sapRequestWithRetry(`${baseUrl}/PurchaseInvoices`, {
             method: 'POST',
             headers: authHeaders,
             body: JSON.stringify(invoiceBody),
         });
+
+        // Si SAP rechaza por la validación de precio vs Entrada de Mercancías (> 1000 pesos),
+        // reintentar cambiando U_AutPrecioFacProv ('Validación E almacén vs Factur') a 'SI'
+        if (postRes.status !== 201 && postRes.status !== 200) {
+            const firstErr = String(postRes.data?.error?.message?.value || JSON.stringify(postRes.data || ''));
+            if (/precio de item de factura superior al de la entrada de mcia/i.test(firstErr)) {
+                console.log(`[AutoSAP] [${nroFactura}] Reintentando con U_AutPrecioFacProv='SI' por validación SP# de precio vs Entrada...`);
+                invoiceBody.U_AutPrecioFacProv = 'SI';
+                postRes = await sapRequestWithRetry(`${baseUrl}/PurchaseInvoices`, {
+                    method: 'POST',
+                    headers: authHeaders,
+                    body: JSON.stringify(invoiceBody),
+                });
+            }
+        }
 
         if (postRes.status !== 201 && postRes.status !== 200) {
             const sapErr = postRes.data?.error?.message?.value || JSON.stringify(postRes.data);
