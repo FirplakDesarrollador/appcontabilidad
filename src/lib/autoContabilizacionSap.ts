@@ -424,6 +424,40 @@ async function extraerDatosDePdfFallback(itemId?: string | number): Promise<Dato
     }
 }
 
+interface ReglaRetencionProveedor {
+    cuenta_contable: string;
+    wt_codes: string[];
+}
+
+/**
+ * Consulta las reglas activas (NIT + Cuenta Contable -> WTCode[]) configuradas en Supabase.
+ * Si la tabla aún no existe o el proveedor no tiene reglas específicas, devuelve [].
+ */
+async function obtenerReglasRetencionProveedor(nit: string): Promise<ReglaRetencionProveedor[]> {
+    const cleanNit = String(nit || '').split('-')[0].replace(/\D/g, '');
+    if (!cleanNit) return [];
+    try {
+        const { data, error } = await supabaseAdmin
+            .from('reglas_retencion_proveedor')
+            .select('cuenta_contable, wt_codes')
+            .eq('nit', cleanNit)
+            .eq('activo', true);
+        if (error) {
+            if (error.code === '42P01' || String(error.message || '').includes('reglas_retencion_proveedor')) {
+                return [];
+            }
+            console.warn('[AutoSAP] Error consultando reglas_retencion_proveedor:', error.message);
+            return [];
+        }
+        return (data || []).map((r: any) => ({
+            cuenta_contable: String(r.cuenta_contable || '').trim(),
+            wt_codes: Array.isArray(r.wt_codes) ? r.wt_codes.map((c: any) => String(c).trim()).filter(Boolean) : [],
+        }));
+    } catch {
+        return [];
+    }
+}
+
 /**
  * Completa los campos de localización colombiana HBT en todas las líneas del asiento contable
  * recién generado por POST /PurchaseInvoices:
@@ -436,7 +470,8 @@ async function actualizarCamposHbtEnAsiento(
     createdInvoice: any,
     cardCode: string,
     wtRateMap: Map<string, number>,
-    wtAccountMap: Map<string, string>
+    wtAccountMap: Map<string, string>,
+    wtCustomBaseMap?: Map<string, number>
 ): Promise<void> {
     const transNum = Number(createdInvoice?.TransNum);
     if (!transNum || isNaN(transNum)) return;
@@ -493,9 +528,12 @@ async function actualizarCamposHbtEnAsiento(
             const glAccount = String(w.GLAccount || wtAccountMap.get(wtCode) || '').trim();
             const amount = Number(w.WTAmount) || 0;
             const rate = wtRateMap.get(wtCode) || 0;
-            const base = wtLiableBase > 0
-                ? Math.round(wtLiableBase * 100) / 100
-                : (rate > 0 ? Math.round((amount / (rate / 100)) * 100) / 100 : 0);
+            const customBase = wtCustomBaseMap?.get(wtCode);
+            const base = customBase && customBase > 0
+                ? Math.round(customBase * 100) / 100
+                : (wtLiableBase > 0
+                    ? Math.round(wtLiableBase * 100) / 100
+                    : (rate > 0 ? Math.round((amount / (rate / 100)) * 100) / 100 : 0));
             return { wtCode, glAccount, amount, rate, base, used: false };
         });
 
@@ -775,21 +813,61 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             }
         }
 
-        const rfCodes = activeWtCodes.filter(esReteFuentePermitida);
-        const icaCodes = activeWtCodes.filter(esReteIcaPermitida);
-        const otherCodes = activeWtCodes.filter((c) => !esReteFuentePermitida(c) && !esReteIcaPermitida(c));
+        const reglasProveedor = await obtenerReglasRetencionProveedor(nit);
+        const usaReglasPorCuenta = reglasProveedor.length > 0;
+        const wtSubBasePorRegla = new Map<string, number>();
 
-        const combinacionPermitida =
-            otherCodes.length === 0 &&
-            (activeWtCodes.length === 0 ||
-                activeWtCodes.length === 1 ||
-                (activeWtCodes.length === 2 && rfCodes.length === 1 && icaCodes.length === 1));
+        if (usaReglasPorCuenta) {
+            const reglaPorCuenta = new Map<string, string[]>();
+            for (const r of reglasProveedor) {
+                reglaPorCuenta.set(r.cuenta_contable, r.wt_codes);
+            }
 
-        if (!combinacionPermitida) {
-            return fallbackADraft(
-                payload,
-                `Combinación de retenciones requiere revisión manual (${activeWtCodes.join(', ')})`
-            );
+            const distList = Array.isArray(distribuciones) ? distribuciones : [];
+            if (distList.length === 0) {
+                return fallbackADraft(payload, 'Sin distribuciones para evaluar reglas de retención por cuenta');
+            }
+
+            const activeWtSet = new Set(activeWtCodes);
+            for (const dist of distList) {
+                const rawAccount = String(dist.cuenta || '').trim();
+                const acctMatch = rawAccount.match(/^(\d+)/);
+                const accountCode = acctMatch ? acctMatch[1] : rawAccount;
+                if (!reglaPorCuenta.has(accountCode)) {
+                    return fallbackADraft(
+                        payload,
+                        `Cuenta ${accountCode} sin regla de retención matriculada para NIT ${nit}`
+                    );
+                }
+                const codes = reglaPorCuenta.get(accountCode) || [];
+                const lineVal = Number(dist.valor) || (distList.length === 1 ? (Number(total) || 0) : 0);
+                for (const code of codes) {
+                    if (!activeWtSet.has(code)) {
+                        return fallbackADraft(
+                            payload,
+                            `Retención ${code} de la regla no está activa en SAP para ${cardCode}`
+                        );
+                    }
+                    wtSubBasePorRegla.set(code, (wtSubBasePorRegla.get(code) || 0) + lineVal);
+                }
+            }
+        } else {
+            const rfCodes = activeWtCodes.filter(esReteFuentePermitida);
+            const icaCodes = activeWtCodes.filter(esReteIcaPermitida);
+            const otherCodes = activeWtCodes.filter((c) => !esReteFuentePermitida(c) && !esReteIcaPermitida(c));
+
+            const combinacionPermitida =
+                otherCodes.length === 0 &&
+                (activeWtCodes.length === 0 ||
+                    activeWtCodes.length === 1 ||
+                    (activeWtCodes.length === 2 && rfCodes.length === 1 && icaCodes.length === 1));
+
+            if (!combinacionPermitida) {
+                return fallbackADraft(
+                    payload,
+                    `Combinación de retenciones requiere revisión manual (${activeWtCodes.join(', ')})`
+                );
+            }
         }
 
         // 6.3 Verificar que no exista ya la factura contabilizada en SAP (anti-duplicado)
@@ -1019,13 +1097,48 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         }
 
         // Filtrar retenciones según la base mínima configurada en SAP (U_HBT_BasMin)
-        const wtCodesAplicables = activeWtCodes.filter((code) => {
-            const baseMin = wtBaseMinMap.get(code) || 0;
-            return baseMin <= 0 || invoiceSubtotal >= baseMin;
-        });
+        // Si el proveedor usa reglas por cuenta, valida cada WTCode contra su propia sub-base
+        // y soporta múltiples retenciones en la fuente simultáneas con bases parciales.
+        let wtCodesAplicables: string[] = [];
+        const wtCustomBaseMap = new Map<string, number>();
 
-        if (wtCodesAplicables.length > 0) {
-            invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => ({ WTCode }));
+        if (usaReglasPorCuenta) {
+            for (const [code, subBase] of wtSubBasePorRegla.entries()) {
+                const baseMin = wtBaseMinMap.get(code) || 0;
+                if (subBase > 0 && (baseMin <= 0 || subBase >= baseMin)) {
+                    wtCodesAplicables.push(code);
+                    wtCustomBaseMap.set(code, Math.round(subBase * 100) / 100);
+                }
+            }
+
+            if (wtCodesAplicables.length > 0) {
+                const hasPartialBases = wtCodesAplicables.some(
+                    (code) => Math.abs((wtCustomBaseMap.get(code) || 0) - invoiceSubtotal) > 5
+                );
+                if (hasPartialBases) {
+                    invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => {
+                        const subBase = wtCustomBaseMap.get(WTCode) || invoiceSubtotal;
+                        const rate = wtRateMap.get(WTCode) || 0;
+                        const wtAmt = Math.round(((subBase * rate) / 100) * 100) / 100;
+                        return {
+                            WTCode,
+                            TaxableAmount: wtAmt,
+                            WTAmount: wtAmt,
+                        };
+                    });
+                } else {
+                    invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => ({ WTCode }));
+                }
+            }
+        } else {
+            wtCodesAplicables = activeWtCodes.filter((code) => {
+                const baseMin = wtBaseMinMap.get(code) || 0;
+                return baseMin <= 0 || invoiceSubtotal >= baseMin;
+            });
+
+            if (wtCodesAplicables.length > 0) {
+                invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => ({ WTCode }));
+            }
         }
 
         console.log(
@@ -1067,7 +1180,15 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
 
         // 6.6 Completar campos de localización HBT en el asiento contable (U_HBT_Tercero, U_HBT_Impuesto, U_HBT_Base, U_HBT_TarRet)
         if (created?.TransNum) {
-            await actualizarCamposHbtEnAsiento(baseUrl, authHeaders, created, cardCode, wtRateMap, wtAccountMap);
+            await actualizarCamposHbtEnAsiento(
+                baseUrl,
+                authHeaders,
+                created,
+                cardCode,
+                wtRateMap,
+                wtAccountMap,
+                wtCustomBaseMap.size > 0 ? wtCustomBaseMap : undefined
+            );
         }
 
         return {
@@ -1296,21 +1417,61 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
             }
         }
 
-        const rfCodes = activeWtCodes.filter(esReteFuentePermitida);
-        const icaCodes = activeWtCodes.filter(esReteIcaPermitida);
-        const otherCodes = activeWtCodes.filter((c) => !esReteFuentePermitida(c) && !esReteIcaPermitida(c));
+        const reglasProveedor = await obtenerReglasRetencionProveedor(nit);
+        const usaReglasPorCuenta = reglasProveedor.length > 0;
+        const wtSubBasePorRegla = new Map<string, number>();
 
-        const combinacionPermitida =
-            otherCodes.length === 0 &&
-            (activeWtCodes.length === 0 ||
-                activeWtCodes.length === 1 ||
-                (activeWtCodes.length === 2 && rfCodes.length === 1 && icaCodes.length === 1));
+        if (usaReglasPorCuenta) {
+            const reglaPorCuenta = new Map<string, string[]>();
+            for (const r of reglasProveedor) {
+                reglaPorCuenta.set(r.cuenta_contable, r.wt_codes);
+            }
 
-        if (!combinacionPermitida) {
-            return fallbackADraft(
-                payload,
-                `Combinación de retenciones requiere revisión manual (${activeWtCodes.join(', ')})`
-            );
+            const distList = Array.isArray(distribuciones) ? distribuciones : [];
+            if (distList.length === 0) {
+                return fallbackADraft(payload, 'Sin distribuciones para evaluar reglas de retención por cuenta');
+            }
+
+            const activeWtSet = new Set(activeWtCodes);
+            for (const dist of distList) {
+                const rawAccount = String(dist.cuenta || '').trim();
+                const acctMatch = rawAccount.match(/^(\d+)/);
+                const accountCode = acctMatch ? acctMatch[1] : rawAccount;
+                if (!reglaPorCuenta.has(accountCode)) {
+                    return fallbackADraft(
+                        payload,
+                        `Cuenta ${accountCode} sin regla de retención matriculada para NIT ${nit}`
+                    );
+                }
+                const codes = reglaPorCuenta.get(accountCode) || [];
+                const lineVal = Number(dist.valor) || (distList.length === 1 ? (Number(total) || 0) : 0);
+                for (const code of codes) {
+                    if (!activeWtSet.has(code)) {
+                        return fallbackADraft(
+                            payload,
+                            `Retención ${code} de la regla no está activa en SAP para ${cardCode}`
+                        );
+                    }
+                    wtSubBasePorRegla.set(code, (wtSubBasePorRegla.get(code) || 0) + lineVal);
+                }
+            }
+        } else {
+            const rfCodes = activeWtCodes.filter(esReteFuentePermitida);
+            const icaCodes = activeWtCodes.filter(esReteIcaPermitida);
+            const otherCodes = activeWtCodes.filter((c) => !esReteFuentePermitida(c) && !esReteIcaPermitida(c));
+
+            const combinacionPermitida =
+                otherCodes.length === 0 &&
+                (activeWtCodes.length === 0 ||
+                    activeWtCodes.length === 1 ||
+                    (activeWtCodes.length === 2 && rfCodes.length === 1 && icaCodes.length === 1));
+
+            if (!combinacionPermitida) {
+                return fallbackADraft(
+                    payload,
+                    `Combinación de retenciones requiere revisión manual (${activeWtCodes.join(', ')})`
+                );
+            }
         }
 
         // 4.5 Mapear líneas contra Articulos y Centro_costos (siempre TaxCode = 'IVADEX' en Documento Soporte)
