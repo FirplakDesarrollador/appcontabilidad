@@ -341,6 +341,32 @@ async function emitirEventoAutoAprobacion(
   }
 }
 
+async function buscarFacturaExistenteMismoProveedor(
+  supabase: any,
+  candidateNumbers: string[],
+  cleanNit: string
+): Promise<{ ID: number; Nro_Factura?: string; Nit?: string } | null> {
+  const { data: rows, error } = await supabase
+    .from('Registro_Facturas')
+    .select('ID, Nro_Factura, Nit')
+    .in('Nro_Factura', candidateNumbers)
+    .limit(50)
+
+  if (error) {
+    throw new Error(`Error verificando duplicado (${candidateNumbers.join(', ')}): ${error.message}`)
+  }
+  if (!rows || rows.length === 0) return null
+
+  const targetNitDigits = String(cleanNit || '').split('-')[0].replace(/\D/g, '')
+  if (!targetNitDigits) return rows[0]
+
+  const sameProvider = rows.find((r: any) => {
+    const rowNitDigits = String(r.Nit || '').split('-')[0].replace(/\D/g, '')
+    return rowNitDigits === targetNitDigits
+  })
+  return sameProvider || null
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
@@ -403,31 +429,21 @@ Deno.serve(async (req: Request) => {
               : (rawNumber || ldf))
 
         try {
+          const nit = item.supplierIdentification || item.issuerNit || item.nit || ''
+          const cleanNit = nit.split('-')[0].trim()
           const cleanNroFactura = rawNumber.replace(/^(FAC|FE)[-_]?/i, '').trim()
 
-          // Verificar si ya existe en Registro_Facturas (usar .in() para evitar error de parseo PostgREST con paréntesis en ldf)
+          // Verificar si ya existe en Registro_Facturas para el MISMO proveedor (Nro_Factura + Nit)
           const candidateNumbers = Array.from(new Set([ldf, rawNumber, cleanNroFactura, docNumberToSave].filter(Boolean)))
-          const { data: existingRows, error: existErr } = await supabase
-            .from('Registro_Facturas')
-            .select('ID, Nro_Factura')
-            .in('Nro_Factura', candidateNumbers)
-            .limit(1)
-
-          if (existErr) {
-            throw new Error(`Error verificando duplicado para ${docNumberToSave}: ${existErr.message}`)
-          }
-
-          const existing = existingRows && existingRows.length > 0 ? existingRows[0] : null
+          const existing = await buscarFacturaExistenteMismoProveedor(supabase, candidateNumbers, cleanNit)
 
           if (existing) {
-            console.log(`[sincronizar-con-facture] Documento ${docNumberToSave} ya existe en Registro_Facturas (ID ${existing.ID}). Omitiendo.`)
+            console.log(`[sincronizar-con-facture] Documento ${docNumberToSave} (NIT ${cleanNit}) ya existe en Registro_Facturas (ID ${existing.ID}). Omitiendo.`)
             summary.skipped++
             summary.details.push({ ldf, status: 'already_exists', id: existing.ID })
             continue
           }
 
-          const nit = item.supplierIdentification || item.issuerNit || item.nit || ''
-          const cleanNit = nit.split('-')[0].trim()
           const provider = item.supplierName || item.issuerName || item.provider || 'Proveedor Desconocido'
           const cufe = item.cufe || item.uuid || ''
           const createdDate = item.receptionDate || item.issueDate || new Date().toISOString()
@@ -648,28 +664,18 @@ Deno.serve(async (req: Request) => {
             : (rawNumber || ldf))
 
       try {
+        const nit = item.supplierIdentification || item.issuerNit || item.nit || ''
+        const cleanNit = nit.split('-')[0].trim()
         const cleanNroFactura = rawNumber.replace(/^(FAC|FE)[-_]?/i, '').trim()
 
         const candidateNumbers = Array.from(new Set([ldf, rawNumber, cleanNroFactura, docNumberToSave].filter(Boolean)))
-        const { data: existingRows, error: existErr } = await supabase
-          .from('Registro_Facturas')
-          .select('ID, Nro_Factura')
-          .in('Nro_Factura', candidateNumbers)
-          .limit(1)
-
-        if (existErr) {
-          throw new Error(`Error verificando duplicado para ${docNumberToSave}: ${existErr.message}`)
-        }
-
-        const existing = existingRows && existingRows.length > 0 ? existingRows[0] : null
+        const existing = await buscarFacturaExistenteMismoProveedor(supabase, candidateNumbers, cleanNit)
 
         if (existing) {
           summary.skipped++
           continue
         }
 
-        const nit = item.supplierIdentification || item.issuerNit || item.nit || ''
-        const cleanNit = nit.split('-')[0].trim()
         const provider = item.supplierName || item.issuerName || item.provider || 'Proveedor Desconocido'
         const cufe = item.cufe || item.uuid || ''
         const createdDate = item.receptionDate || item.issueDate || new Date().toISOString()
@@ -727,12 +733,8 @@ Deno.serve(async (req: Request) => {
         const amountValue = subtotalNum
 
         // Re-verificar justo antes de insertar para evitar duplicados por ejecuciones simultáneas mientras se descargaba el PDF/XML
-        const { data: existingAfterDownloadRows } = await supabase
-          .from('Registro_Facturas')
-          .select('ID')
-          .in('Nro_Factura', candidateNumbers)
-          .limit(1)
-        if (existingAfterDownloadRows && existingAfterDownloadRows.length > 0) {
+        const existingAfterDownload = await buscarFacturaExistenteMismoProveedor(supabase, candidateNumbers, cleanNit)
+        if (existingAfterDownload) {
           summary.skipped++
           continue
         }
