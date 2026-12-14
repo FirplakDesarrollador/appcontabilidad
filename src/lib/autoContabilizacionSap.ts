@@ -250,7 +250,7 @@ function normalizarFechaExtraida(raw: string): string | null {
     const currentYear = new Date().getFullYear();
 
     // YYYY-MM-DD o YYYY/MM/DD
-    let m = s.match(/\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b/);
+    let m = s.match(/(?<!\d)(20\d{2})[-/](\d{1,2})[-/](\d{1,2})(?!\d)/);
     if (m) {
         const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
         if (y >= 2024 && y <= currentYear + 1 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
@@ -259,7 +259,7 @@ function normalizarFechaExtraida(raw: string): string | null {
     }
 
     // DD/MM/YYYY o DD-MM-YYYY
-    m = s.match(/\b(\d{1,2})[-/](\d{1,2})[-/](20\d{2})\b/);
+    m = s.match(/(?<!\d)(\d{1,2})[-/](\d{1,2})[-/](20\d{2})(?!\d)/);
     if (m) {
         const d = Number(m[1]), mo = Number(m[2]), y = Number(m[3]);
         if (y >= 2024 && y <= currentYear + 1 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
