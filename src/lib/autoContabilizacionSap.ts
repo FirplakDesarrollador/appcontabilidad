@@ -316,10 +316,10 @@ async function extraerDatosDePdfFallback(itemId?: string | number): Promise<Dato
         }
         if (!pdfBuffer) return null;
 
-        // Extraer líneas ordenadas por página, Y y X usando PdfReader
+        // Extraer líneas ordenadas por página, Y y X usando PdfReader (respetando PDFs con 1 glifo por token)
         const lines: string[] = await new Promise((resolve) => {
-            const pages: Array<Map<number, Array<{ x: number; text: string }>>> = [];
-            let currentPage = new Map<number, Array<{ x: number; text: string }>>();
+            const pages: Array<Map<number, Array<{ x: number; w: number; text: string }>>> = [];
+            let currentPage = new Map<number, Array<{ x: number; w: number; text: string }>>();
 
             new PdfReader().parseBuffer(pdfBuffer!, (err: any, item: any) => {
                 if (err) {
@@ -333,8 +333,21 @@ async function extraerDatosDePdfFallback(itemId?: string | number): Promise<Dato
                         const ys = Array.from(pageMap.keys()).sort((a, b) => a - b);
                         for (const y of ys) {
                             const rowItems = pageMap.get(y)!.sort((a, b) => a.x - b.x);
-                            const lineText = rowItems.map((i) => i.text).join(' ').replace(/\s+/g, ' ').trim();
-                            if (lineText) allLines.push(lineText);
+                            let lineText = '';
+                            for (let idx = 0; idx < rowItems.length; idx++) {
+                                const cur = rowItems[idx];
+                                if (idx === 0) {
+                                    lineText = cur.text;
+                                } else {
+                                    const prev = rowItems[idx - 1];
+                                    const gap = cur.x - (prev.x + (prev.w || 0));
+                                    const isSingleCharRun = prev.text.length <= 2 && cur.text.length <= 2;
+                                    const needSpace = isSingleCharRun ? gap > 0.45 : gap > 0.12;
+                                    lineText += (needSpace ? ' ' : '') + cur.text;
+                                }
+                            }
+                            const cleanedLine = lineText.replace(/\s+/g, ' ').trim();
+                            if (cleanedLine) allLines.push(cleanedLine);
                         }
                     }
                     resolve(allLines);
@@ -346,7 +359,7 @@ async function extraerDatosDePdfFallback(itemId?: string | number): Promise<Dato
                 } else if (item.text) {
                     const yKey = Math.round(item.y * 2) / 2;
                     const arr = currentPage.get(yKey) || [];
-                    arr.push({ x: item.x, text: item.text });
+                    arr.push({ x: item.x, w: Number(item.w) || 0, text: item.text });
                     currentPage.set(yKey, arr);
                 }
             });
@@ -372,10 +385,15 @@ async function extraerDatosDePdfFallback(itemId?: string | number): Promise<Dato
 
         // 2. Buscar valor de IVA (evitando ReteIVA / IVA retenido)
         let ivaExtraido: number | null = null;
+        let isNoResponsableIva = false;
         const ivaLabelRe = /(?:^|\s)(?:total\s*)?i\.?v\.?a\.?(?:\s*\(?\s*\d{1,2}(?:[.,]\d+)?\s*%?\s*\)?)?\s*[:$]?\s*([\d.,]+)/i;
         for (let i = lines.length - 1; i >= 0; i--) {
             const line = lines[i];
-            if (/rete\s*iva|iva\s*retenido|retenci[oó]n\s*(?:de\s*)?iva|responsable\s*de\s*iva|no\s*responsable/i.test(line)) {
+            if (/no\s*responsable\s*de\s*iva/i.test(line)) {
+                isNoResponsableIva = true;
+                continue;
+            }
+            if (/rete\s*iva|iva\s*retenido|retenci[oó]n\s*(?:de\s*)?iva|responsable\s*de\s*iva/i.test(line)) {
                 continue;
             }
             const m = line.match(ivaLabelRe);
@@ -386,6 +404,9 @@ async function extraerDatosDePdfFallback(itemId?: string | number): Promise<Dato
                     break;
                 }
             }
+        }
+        if (ivaExtraido === null && isNoResponsableIva) {
+            ivaExtraido = 0;
         }
 
         if (!fechaEmision && ivaExtraido === null) return null;
