@@ -978,10 +978,6 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             }
         } else {
             // Gastos / Servicios: mapear contra Articulos y validar IVA exacto contra datosXml.iva
-            if (xmlMeta?.iva === null || xmlMeta?.iva === undefined) {
-                return fallbackADraft(payload, 'Sin valor de IVA en XML para validar impuestos');
-            }
-
             const [articulosRes, ccRes] = await Promise.all([
                 supabaseAdmin.from('Articulos').select('ItemCode, Dscription, TaxCode, AcctCode'),
                 supabaseAdmin.from('Centro_costos').select('codigo, "Título"'),
@@ -1063,10 +1059,24 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 expectedVat += (Number(line.LineTotal) * rate) / 100;
             }
 
-            if (Math.abs(expectedVat - Number(xmlMeta.iva)) > 50) {
+            // Si el XML no trajo bloque de IVA (ej. transporte excluido de IVA), pero todos los artículos
+            // tienen tarifa 0% (IVADEX) y el total del XML coincide con el subtotal, inferimos IVA = 0.
+            let xmlIvaValue: number | null =
+                xmlMeta?.iva !== null && xmlMeta?.iva !== undefined ? Number(xmlMeta.iva) : null;
+
+            if (xmlIvaValue === null) {
+                const totalXmlNum = xmlMeta?.total_xml !== null && xmlMeta?.total_xml !== undefined ? Number(xmlMeta.total_xml) : null;
+                if (expectedVat === 0 && totalXmlNum !== null && Math.abs(totalXmlNum - invoiceSubtotal) <= 50) {
+                    xmlIvaValue = 0;
+                } else {
+                    return fallbackADraft(payload, 'Sin valor de IVA en XML para validar impuestos');
+                }
+            }
+
+            if (Math.abs(expectedVat - xmlIvaValue) > 50) {
                 return fallbackADraft(
                     payload,
-                    `IVA del XML ($${xmlMeta.iva}) no coincide con el calculado por TaxCode ($${Math.round(expectedVat)})`
+                    `IVA del XML ($${xmlIvaValue}) no coincide con el calculado por TaxCode ($${Math.round(expectedVat)})`
                 );
             }
 
