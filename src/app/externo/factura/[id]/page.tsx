@@ -12,6 +12,7 @@ import {
     Calendar,
     DollarSign,
     AlertCircle,
+    AlertTriangle,
     Building2,
     Hash,
     ChevronLeft,
@@ -159,6 +160,11 @@ export default function PublicApprovalPage() {
     const [previewUrl, setPreviewUrl] = useState<string | null>(null);
     const [previewError, setPreviewError] = useState<string | null>(null);
 
+    // Historial de cuentas aprobadas de este proveedor en los últimos 6 meses
+    const [cuentasHistoricas, setCuentasHistoricas] = useState<Array<{ codigo: string; nombre: string; count: number }>>([]);
+    const [totalFacturasHistoricas, setTotalFacturasHistoricas] = useState(0);
+    const [cuentasHistoricasLoadedNit, setCuentasHistoricasLoadedNit] = useState<string | null>(null);
+
     // Reasignment States
     const [isEditingResponsible, setIsEditingResponsible] = useState(false);
     const [userSearchQuery, setUserSearchQuery] = useState("");
@@ -208,6 +214,44 @@ export default function PublicApprovalPage() {
             fetchSapEntradas(invoice.nit);
         }
     }, [requiereEntradaMercancia, isReadOnly, invoice?.nit, sapEntradasLoadedNit, sapEntradasLoading]);
+
+    useEffect(() => {
+        if (!invoice?.nit || isReadOnly || cuentasHistoricasLoadedNit === invoice.nit) return;
+        let cancelled = false;
+        const loadHistory = async () => {
+            try {
+                const res = await fetch(
+                    `/api/externo/cuentas-historicas?nit=${encodeURIComponent(invoice.nit)}&excludeId=${encodeURIComponent(String(itemId || ''))}`
+                );
+                const data = await res.json();
+                if (!cancelled && res.ok && data.success) {
+                    setCuentasHistoricas(Array.isArray(data.cuentas) ? data.cuentas : []);
+                    setTotalFacturasHistoricas(Number(data.totalFacturas) || 0);
+                    setCuentasHistoricasLoadedNit(invoice.nit);
+                }
+            } catch (err) {
+                console.warn('Error cargando historial de cuentas:', err);
+            }
+        };
+        loadHistory();
+        return () => { cancelled = true; };
+    }, [invoice?.nit, isReadOnly, itemId, cuentasHistoricasLoadedNit]);
+
+    const cuentasInusuales = (() => {
+        if (isReadOnly || cuentasHistoricas.length === 0) return [] as string[];
+        const historicalCodes = new Set(cuentasHistoricas.map((c) => c.codigo));
+        const unusual: string[] = [];
+        for (const d of distribuciones) {
+            const raw = String(d?.cuenta || '').trim();
+            if (!raw) continue;
+            const m = raw.match(/^(\d+)/);
+            const code = m ? m[1] : raw;
+            if (code && !historicalCodes.has(code) && !unusual.includes(raw)) {
+                unusual.push(raw);
+            }
+        }
+        return unusual;
+    })();
 
     // Search users effect
     useEffect(() => {
@@ -627,6 +671,20 @@ export default function PublicApprovalPage() {
                     return;
                 }
                 setEntradasError(null);
+
+                // Alerta de confirmación si la cuenta elegida difiere del historial de los últimos 6 meses de este proveedor
+                if (cuentasInusuales.length > 0) {
+                    const histList = cuentasHistoricas.slice(0, 5).map((c) => `• ${c.nombre} (${c.count} veces)`).join('\n');
+                    const confirmed = confirm(
+                        `⚠️ ALERTA: Estás aprobando con una cuenta diferente al historial de este proveedor en los últimos 6 meses.\n\n` +
+                        `Cuenta(s) seleccionada(s): ${cuentasInusuales.join(', ')}\n\n` +
+                        `Cuenta(s) usadas en los últimos 6 meses:\n${histList}\n\n` +
+                        `¿Confirmas que la cuenta seleccionada es correcta y deseas aprobar?`
+                    );
+                    if (!confirmed) {
+                        return;
+                    }
+                }
             }
 
             setActionLoading(action);
@@ -1311,6 +1369,43 @@ export default function PublicApprovalPage() {
                                                         </div>
                                                     ))}
                                                 </div>
+
+                                                <AnimatePresence>
+                                                    {cuentasInusuales.length > 0 && (
+                                                        <motion.div
+                                                            initial={{ opacity: 0, y: -6 }}
+                                                            animate={{ opacity: 1, y: 0 }}
+                                                            exit={{ opacity: 0, y: -6 }}
+                                                            className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 flex items-start gap-3 shadow-sm"
+                                                        >
+                                                            <div className="h-9 w-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0 mt-0.5">
+                                                                <AlertTriangle className="h-5 w-5" />
+                                                            </div>
+                                                            <div className="text-xs text-amber-900 space-y-1.5">
+                                                                <p className="font-black text-sm text-amber-950">
+                                                                    Cuenta diferente al historial de este proveedor (últimos 6 meses)
+                                                                </p>
+                                                                <p className="font-medium leading-relaxed">
+                                                                    Estás asignando <span className="font-black">{cuentasInusuales.join(", ")}</span>, pero en las últimas <span className="font-bold">{totalFacturasHistoricas}</span> aprobaciones de este proveedor solo se ha usado:
+                                                                </p>
+                                                                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                                                    {cuentasHistoricas.slice(0, 6).map((c) => (
+                                                                        <span
+                                                                            key={c.codigo}
+                                                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white border border-amber-200 text-[11px] font-bold text-[#254153]"
+                                                                        >
+                                                                            {c.nombre}
+                                                                            <span className="text-[10px] font-black text-amber-700">({c.count})</span>
+                                                                        </span>
+                                                                    ))}
+                                                                </div>
+                                                                <p className="text-[11px] text-amber-800 font-semibold">
+                                                                    Verifica si esta cuenta nueva es correcta antes de aprobar.
+                                                                </p>
+                                                            </div>
+                                                        </motion.div>
+                                                    )}
+                                                </AnimatePresence>
 
                                                 <AnimatePresence>
                                                     {requiereEntradaMercancia && (
