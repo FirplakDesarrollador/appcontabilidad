@@ -1,4 +1,4 @@
-﻿import {
+import {
     construirVariantesNit,
     createSapDraft,
     sapRequest,
@@ -47,7 +47,7 @@ export interface AutoSapResult {
     error?: string;
 }
 
-// ClasificaciÃ³n de retenciones permitidas en contabilizaciÃ³n automÃ¡tica:
+// Clasificación de retenciones permitidas en contabilización automática:
 // - 0 retenciones (autorretenedor)
 // - 1 ReteFuente / RST o 1 ReteICA
 // - 2 retenciones: exactamente 1 ReteFuente/RST + 1 ReteICA (se aplican las 2 cuando cumplen base en SAP)
@@ -60,7 +60,7 @@ function esReteFuentePermitida(code: string): boolean {
 
 function esReteIcaPermitida(code: string): boolean {
     const c = String(code || '').trim().toUpperCase();
-    // ICA1 es autorretenciÃ³n de ICA (cuenta 13551805), no retenciÃ³n practicada a proveedores
+    // ICA1 es autorretención de ICA (cuenta 13551805), no retención practicada a proveedores
     if (!c || c === 'ICA1') return false;
     return c.startsWith('IC');
 }
@@ -77,7 +77,7 @@ async function proveedorHabilitadoAutoContabilizacion(nit: string): Promise<bool
             .limit(1);
 
         if (error) {
-            // Si la columna aÃºn no existe (42703), simplemente retorna false (va a preliminar)
+            // Si la columna aún no existe (42703), simplemente retorna false (va a preliminar)
             return false;
         }
         return Array.isArray(data) && data.length > 0;
@@ -113,7 +113,7 @@ async function consultarDatosXmlEnFacture(nroFactura: string, nit?: string, item
         const token = loginData.accessToken || loginData.token || loginData.data?.token;
         if (!token) return null;
 
-        // Obtener fecha Creado de Supabase para centrar la bÃºsqueda directa por LDF (funciona aunque ya estÃ© ACCEPTED)
+        // Obtener fecha Creado de Supabase para centrar la búsqueda directa por LDF (funciona aunque ya esté ACCEPTED)
         let baseDate = new Date();
         if (itemId && !isNaN(Number(itemId))) {
             try {
@@ -232,7 +232,7 @@ function parseMontoColombiano(raw: string): number | null {
         // Formato 1.234.567,89
         normalized = cleaned.replace(/\./g, '').replace(',', '.');
     } else if (lastDot > lastComma) {
-        // Si hay 3 dÃ­gitos tras el punto y sin coma, puede ser separador de miles (ej. 1.234.567)
+        // Si hay 3 dígitos tras el punto y sin coma, puede ser separador de miles (ej. 1.234.567)
         const afterDot = cleaned.slice(lastDot + 1);
         if (afterDot.length === 3 && !cleaned.includes(',')) {
             normalized = cleaned.replace(/\./g, '');
@@ -269,12 +269,12 @@ function normalizarFechaExtraida(raw: string): string | null {
         }
     }
 
-    // DD MMM YYYY (espaÃ±ol)
+    // DD MMM YYYY (español)
     const meses: Record<string, number> = {
         ene: 1, feb: 2, mar: 3, abr: 4, may: 5, jun: 6,
         jul: 7, ago: 8, sep: 9, sept: 9, oct: 10, nov: 11, dic: 12,
     };
-    m = s.match(/\b(\d{1,2})\s*(?:de\s*)?([a-zÃ¡Ã©Ã­Ã³Ãº]{3,10})\.?\s*(?:de\s*)?(20\d{2})\b/i);
+    m = s.match(/\b(\d{1,2})\s*(?:de\s*)?([a-záéíóú]{3,10})\.?\s*(?:de\s*)?(20\d{2})\b/i);
     if (m) {
         const d = Number(m[1]);
         const moKey = m[2].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(0, 4);
@@ -309,9 +309,9 @@ function detectarMimeTypeArchivo(buf: Buffer, rawUrl: string): string {
 }
 
 /**
- * Plan C (OCR / VisiÃ³n con IA): cuando una factura no tiene XML y el PDF es escaneado/imagen
- * (o no se pudo leer fecha/IVA con PdfReader), envÃ­a el archivo directamente a Gemini Flash
- * para extraer JSON estructurado. Solo se ejecuta si GEMINI_API_KEY estÃ¡ configurada.
+ * Plan C (OCR / Visión con IA): cuando una factura no tiene XML y el PDF es escaneado/imagen
+ * (o no se pudo leer fecha/IVA con PdfReader), envía el archivo directamente a Gemini Flash
+ * para extraer JSON estructurado. Solo se ejecuta si GEMINI_API_KEY está configurada.
  */
 async function extraerDatosConGeminiVision(
     fileBuffer: Buffer,
@@ -344,8 +344,8 @@ async function extraerDatosConGeminiVision(
     );
 
     const prompt = [
-        'Eres un extractor contable de facturas electrÃ³nicas colombianas.',
-        'Analiza el documento adjunto (PDF o imagen) y responde ÃšNICAMENTE con un objeto JSON vÃ¡lido con estas claves exactas:',
+        'Eres un extractor contable de facturas electrónicas colombianas.',
+        'Analiza el documento adjunto (PDF o imagen) y responde ÚNICAMENTE con un objeto JSON válido con estas claves exactas:',
         '{',
         '  "fecha_emision": "YYYY-MM-DD" o null,',
         '  "iva": numero o null,',
@@ -355,12 +355,12 @@ async function extraerDatosConGeminiVision(
         '  "es_nota_credito": true o false',
         '}',
         'Reglas estrictas:',
-        '- fecha_emision: fecha de emisiÃ³n/expediciÃ³n/generaciÃ³n de la factura (NUNCA fecha de vencimiento ni fecha de resoluciÃ³n DIAN). Formato exacto YYYY-MM-DD.',
-        '- iva: valor total del impuesto IVA cobrado en el documento como nÃºmero sin sÃ­mbolos ni separadores de miles (ej. 190000 o 190000.5). NO incluyas ReteIVA ni retenciones. Si el documento dice "No responsable de IVA", "Excluido de IVA", "IVA 0%", o claramente no cobra IVA (subtotal = total), devuelve 0.',
+        '- fecha_emision: fecha de emisión/expedición/generación de la factura (NUNCA fecha de vencimiento ni fecha de resolución DIAN). Formato exacto YYYY-MM-DD.',
+        '- iva: valor total del impuesto IVA cobrado en el documento como número sin símbolos ni separadores de miles (ej. 190000 o 190000.5). NO incluyas ReteIVA ni retenciones. Si el documento dice "No responsable de IVA", "Excluido de IVA", "IVA 0%", o claramente no cobra IVA (subtotal = total), devuelve 0.',
         '- subtotal: valor antes de impuestos/IVA (sin separadores de miles), o null si no es claro.',
         '- total: valor total a pagar del documento (sin separadores de miles), o null si no es claro.',
-        '- moneda: "COP" si es en pesos colombianos, "USD" si es en dÃ³lares, u otro cÃ³digo ISO.',
-        '- es_nota_credito: true Ãºnicamente si el documento es una Nota CrÃ©dito (tÃ­tulo "Nota CrÃ©dito", "Nota de CrÃ©dito", prefijo NC/NCCP); false si es factura o documento equivalente.',
+        '- moneda: "COP" si es en pesos colombianos, "USD" si es en dólares, u otro código ISO.',
+        '- es_nota_credito: true únicamente si el documento es una Nota Crédito (título "Nota Crédito", "Nota de Crédito", prefijo NC/NCCP); false si es factura o documento equivalente.',
     ].join('\n');
 
     const requestBody = JSON.stringify({
@@ -438,7 +438,7 @@ async function extraerDatosConGeminiVision(
             if (!fecha && iva === null && !esNotaCredito) return null;
 
             console.log(
-                `[AutoSAP] ðŸ¤– Fallback Gemini Vision (${model}, ID ${itemId}): fecha=${fecha}, iva=${iva}, subtotal=${subtotal}, total=${total}, moneda=${moneda}, nc=${esNotaCredito}`
+                `[AutoSAP] 🤖 Fallback Gemini Vision (${model}, ID ${itemId}): fecha=${fecha}, iva=${iva}, subtotal=${subtotal}, total=${total}, moneda=${moneda}, nc=${esNotaCredito}`
             );
             return {
                 fecha_emision: fecha,
@@ -462,7 +462,7 @@ async function extraerDatosConGeminiVision(
 /**
  * Plan B + C: si una factura no tiene XML en Facture, lee el PDF/imagen adjunto de Registro_Facturas
  * primero con PdfReader (texto nativo) y, si falta fecha o IVA (ej. PDF escaneado/imagen),
- * recurre a Gemini Vision (si GEMINI_API_KEY estÃ¡ configurada).
+ * recurre a Gemini Vision (si GEMINI_API_KEY está configurada).
  */
 async function extraerDatosDePdfFallback(itemId?: string | number): Promise<DatosXmlFactura | null> {
     if (!itemId || isNaN(Number(itemId))) return null;
@@ -495,7 +495,7 @@ async function extraerDatosDePdfFallback(itemId?: string | number): Promise<Dato
         let ivaExtraido: number | null = null;
 
         if (mimeType === 'application/pdf') {
-            // Extraer lÃ­neas ordenadas por pÃ¡gina, Y y X usando PdfReader (respetando PDFs con 1 glifo por token)
+            // Extraer líneas ordenadas por página, Y y X usando PdfReader (respetando PDFs con 1 glifo por token)
             const lines: string[] = await new Promise((resolve) => {
                 const pages: Array<Map<number, Array<{ x: number; w: number; text: string }>>> = [];
                 let currentPage = new Map<number, Array<{ x: number; w: number; text: string }>>();
@@ -545,11 +545,11 @@ async function extraerDatosDePdfFallback(itemId?: string | number): Promise<Dato
             });
 
             if (lines.length > 0) {
-                // 1. Buscar fecha de emisiÃ³n (etiqueta explÃ­cita en la misma lÃ­nea o la siguiente)
-                const fechaLabelRe = /(?:fecha\s*(?:de\s*)?(?:emisi[oÃ³]n|generaci[oÃ³]n|expedici[oÃ³]n|factura|documento|elaboraci[oÃ³]n)|(?:generaci[oÃ³]n|expedici[oÃ³]n|emisi[oÃ³]n))/i;
+                // 1. Buscar fecha de emisión (etiqueta explícita en la misma línea o la siguiente)
+                const fechaLabelRe = /(?:fecha\s*(?:de\s*)?(?:emisi[oó]n|generaci[oó]n|expedici[oó]n|factura|documento|elaboraci[oó]n)|(?:generaci[oó]n|expedici[oó]n|emisi[oó]n))/i;
                 for (let i = 0; i < lines.length; i++) {
                     const line = lines[i];
-                    if (fechaLabelRe.test(line) && !/vencimiento|resoluci[oÃ³]n|autorizaci[oÃ³]n|vigencia/i.test(line)) {
+                    if (fechaLabelRe.test(line) && !/vencimiento|resoluci[oó]n|autorizaci[oó]n|vigencia/i.test(line)) {
                         const matchIdx = line.search(fechaLabelRe);
                         const tail = line.slice(matchIdx);
                         fechaEmision = normalizarFechaExtraida(tail);
@@ -569,7 +569,7 @@ async function extraerDatosDePdfFallback(itemId?: string | number): Promise<Dato
                         isNoResponsableIva = true;
                         continue;
                     }
-                    if (/rete\s*iva|iva\s*retenido|retenci[oÃ³]n\s*(?:de\s*)?iva|responsable\s*de\s*iva/i.test(line)) {
+                    if (/rete\s*iva|iva\s*retenido|retenci[oó]n\s*(?:de\s*)?iva|responsable\s*de\s*iva/i.test(line)) {
                         continue;
                     }
                     const m = line.match(ivaLabelRe);
@@ -608,7 +608,7 @@ async function extraerDatosDePdfFallback(itemId?: string | number): Promise<Dato
             es_nota_credito: finalEsNc || undefined,
             fuente_ocr: geminiMeta ? 'gemini_vision' : 'pdf_texto',
         };
-        console.log(`[AutoSAP] ðŸ“„ Fallback PDF (${pdfMeta.fuente_ocr}, ID ${itemId}): fecha_emision=${finalFecha}, iva=${finalIva}, nc=${finalEsNc}`);
+        console.log(`[AutoSAP] 📄 Fallback PDF (${pdfMeta.fuente_ocr}, ID ${itemId}): fecha_emision=${finalFecha}, iva=${finalIva}, nc=${finalEsNc}`);
         return pdfMeta;
     } catch (e: any) {
         console.warn(`[AutoSAP] Error en fallback PDF para ID ${itemId}:`, e?.message || e);
@@ -623,7 +623,7 @@ interface ReglaRetencionProveedor {
 
 /**
  * Consulta las reglas activas (NIT + Cuenta Contable -> WTCode[]) configuradas en Supabase.
- * Si la tabla aÃºn no existe o el proveedor no tiene reglas especÃ­ficas, devuelve [].
+ * Si la tabla aún no existe o el proveedor no tiene reglas específicas, devuelve [].
  */
 async function obtenerReglasRetencionProveedor(nit: string): Promise<ReglaRetencionProveedor[]> {
     const cleanNit = String(nit || '').split('-')[0].replace(/\D/g, '');
@@ -651,10 +651,10 @@ async function obtenerReglasRetencionProveedor(nit: string): Promise<ReglaRetenc
 }
 
 /**
- * Completa los campos de localizaciÃ³n colombiana HBT en todas las lÃ­neas del asiento contable
- * reciÃ©n generado por POST /PurchaseInvoices:
- * - U_HBT_Tercero = CardCode en todas las lÃ­neas
- * - U_HBT_Impuesto, U_HBT_Base, U_HBT_TarRet en lÃ­neas de IVA (2408*) y retenciones (2365*, 2368*)
+ * Completa los campos de localización colombiana HBT en todas las líneas del asiento contable
+ * recién generado por POST /PurchaseInvoices:
+ * - U_HBT_Tercero = CardCode en todas las líneas
+ * - U_HBT_Impuesto, U_HBT_Base, U_HBT_TarRet en líneas de IVA (2408*) y retenciones (2365*, 2368*)
  */
 async function actualizarCamposHbtEnAsiento(
     baseUrl: string,
@@ -677,7 +677,7 @@ async function actualizarCamposHbtEnAsiento(
         const jeLines: any[] = je?.JournalEntryLines || [];
         if (jeLines.length === 0) return;
 
-        // 1. Calcular base gravable sujeta a retenciÃ³n desde DocumentLines + DocumentAdditionalExpenses
+        // 1. Calcular base gravable sujeta a retención desde DocumentLines + DocumentAdditionalExpenses
         let wtLiableBase = 0;
         const taxGroups = new Map<string, { taxCode: string; rate: number; base: number; vat: number }>();
 
@@ -735,7 +735,7 @@ async function actualizarCamposHbtEnAsiento(
             const acct = String(l.AccountCode || '');
             const lineAmt = Math.abs((Number(l.Debit) || 0) - (Number(l.Credit) || 0));
 
-            // Â¿Es lÃ­nea de retenciÃ³n?
+            // ¿Es línea de retención?
             const matchedWt = wtEntries.find(
                 (w: any) => !w.used && w.glAccount && w.glAccount === acct && Math.abs(w.amount - lineAmt) <= 1
             ) || wtEntries.find((w: any) => !w.used && w.glAccount && w.glAccount === acct);
@@ -751,7 +751,7 @@ async function actualizarCamposHbtEnAsiento(
                 };
             }
 
-            // Â¿Es lÃ­nea de IVA (2408*)?
+            // ¿Es línea de IVA (2408*)?
             if (acct.startsWith('2408') && taxGroupList.length > 0) {
                 const matchedTax =
                     taxGroupList.find((t) => !usedTaxCodes.has(t.taxCode) && Math.abs(t.vat - lineAmt) <= 2) ||
@@ -769,7 +769,7 @@ async function actualizarCamposHbtEnAsiento(
                 }
             }
 
-            // DemÃ¡s lÃ­neas (proveedor, gasto, inventario, puente)
+            // Demás líneas (proveedor, gasto, inventario, puente)
             return {
                 Line_ID: l.Line_ID,
                 U_HBT_Tercero: cardCode,
@@ -789,17 +789,17 @@ async function actualizarCamposHbtEnAsiento(
         );
 
         if (patchRes.status === 204 || patchRes.status === 200) {
-            console.log(`[AutoSAP] âœ… Asiento ${transNum} actualizado con U_HBT_Tercero=${cardCode} y campos HBT en ${updatedLines.length} lÃ­neas.`);
+            console.log(`[AutoSAP] ✅ Asiento ${transNum} actualizado con U_HBT_Tercero=${cardCode} y campos HBT en ${updatedLines.length} líneas.`);
         } else {
-            console.warn(`[AutoSAP] âš ï¸ No se pudo actualizar U_HBT_Tercero en asiento ${transNum} (${patchRes.status}): ${JSON.stringify(patchRes.data)}`);
+            console.warn(`[AutoSAP] ⚠️ No se pudo actualizar U_HBT_Tercero en asiento ${transNum} (${patchRes.status}): ${JSON.stringify(patchRes.data)}`);
         }
     } catch (err: any) {
-        console.warn(`[AutoSAP] âš ï¸ Error actualizando campos HBT en asiento ${transNum}:`, err?.message || err);
+        console.warn(`[AutoSAP] ⚠️ Error actualizando campos HBT en asiento ${transNum}:`, err?.message || err);
     }
 }
 
 async function fallbackADraft(payload: AutoSapPayload, reason: string): Promise<AutoSapResult> {
-    console.log(`[AutoSAP] [${payload.nroFactura}] â†’ Preliminar manual (${reason})`);
+    console.log(`[AutoSAP] [${payload.nroFactura}] → Preliminar manual (${reason})`);
     const draftRes = await createSapDraft(payload);
     return {
         ...draftRes,
@@ -809,13 +809,13 @@ async function fallbackADraft(payload: AutoSapPayload, reason: string): Promise<
 }
 
 /**
- * EvalÃºa si una factura aprobada cumple TODAS las reglas de contabilizaciÃ³n automÃ¡tica en SAP.
+ * Evalúa si una factura aprobada cumple TODAS las reglas de contabilización automática en SAP.
  * - Si cumple: crea Factura de Proveedores definitiva (POST /PurchaseInvoices), usando:
- *     * Fecha de emisiÃ³n del XML (DocDate / TaxDate)
+ *     * Fecha de emisión del XML (DocDate / TaxDate)
  *     * Consecutivo manual (Series: -1, HandWritten: tYES, DocNum)
- *     * Copiar de Entrada de MercancÃ­as (BaseType: 20) si usa Cuenta Puente Proveedores
- *     * 0 retenciones (autorretenedor) o 1 sola retenciÃ³n en la fuente (SAP valida base mÃ­nima)
- * - Si NO cumple alguna regla o SAP rechaza la contabilizaciÃ³n: cae automÃ¡ticamente a createSapDraft (preliminar).
+ *     * Copiar de Entrada de Mercancías (BaseType: 20) si usa Cuenta Puente Proveedores
+ *     * 0 retenciones (autorretenedor) o 1 sola retención en la fuente (SAP valida base mínima)
+ * - Si NO cumple alguna regla o SAP rechaza la contabilización: cae automáticamente a createSapDraft (preliminar).
  */
 export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload): Promise<AutoSapResult> {
     const {
@@ -834,9 +834,9 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         datosXml,
     } = payload;
 
-    // 1. Excluir Notas CrÃ©dito
+    // 1. Excluir Notas Crédito
     if (/^NC(?:CP|[-\d\s])/i.test(String(nroFactura || '').trim())) {
-        return fallbackADraft(payload, 'Nota CrÃ©dito siempre va a preliminar');
+        return fallbackADraft(payload, 'Nota Crédito siempre va a preliminar');
     }
 
     // 2. Excluir Anticipos y Compras con Tarjeta
@@ -859,7 +859,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
     // 4. Verificar lista blanca del tercero en Supabase (proveedores.contabilizacion_automatica)
     const habilitado = await proveedorHabilitadoAutoContabilizacion(nit);
     if (!habilitado) {
-        return fallbackADraft(payload, 'Proveedor no activado en lista de ContabilizaciÃ³n AutomÃ¡tica');
+        return fallbackADraft(payload, 'Proveedor no activado en lista de Contabilización Automática');
     }
 
     // 5. Obtener metadatos XML (si no estaban guardados en datos_xml, consultar en vivo a Facture y luego fallback PDF)
@@ -896,7 +896,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
     }
 
     if (xmlMeta?.es_nota_credito) {
-        return fallbackADraft(payload, 'Nota CrÃ©dito detectada en documento (siempre va a preliminar)');
+        return fallbackADraft(payload, 'Nota Crédito detectada en documento (siempre va a preliminar)');
     }
 
     // Re-validar moneda con el XML real
@@ -909,10 +909,10 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         ? xmlMeta.fecha_emision
         : null;
     if (!fechaEmision) {
-        return fallbackADraft(payload, 'Sin fecha de emisiÃ³n en XML ni PDF');
+        return fallbackADraft(payload, 'Sin fecha de emisión en XML ni PDF');
     }
 
-    // 6. Autenticar en SAP y validar tercero, retenciones, duplicados y lÃ­neas
+    // 6. Autenticar en SAP y validar tercero, retenciones, duplicados y líneas
     const loginUrl = process.env.SAP_API_URL || 'https://200.7.96.194:50000/b1s/v1/Login';
     const baseUrl = loginUrl.replace('/Login', '');
 
@@ -969,8 +969,8 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         }
 
         // Regla de negocio SAP Firplak:
-        // - Cuenta Puente Proveedores (inventario) â†’ priorizar CardCode PN
-        // - Gastos / servicios / compras fuera de inventario â†’ priorizar CardCode AC
+        // - Cuenta Puente Proveedores (inventario) → priorizar CardCode PN
+        // - Gastos / servicios / compras fuera de inventario → priorizar CardCode AC
         const isCuentaPuente = tieneCuentaPuenteProveedores(distribuciones);
         const selectedBp = isCuentaPuente
             ? (bps.find((b) => String(b.CardCode).startsWith('PN')) || bps[0])
@@ -1025,7 +1025,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
 
             const distList = Array.isArray(distribuciones) ? distribuciones : [];
             if (distList.length === 0) {
-                return fallbackADraft(payload, 'Sin distribuciones para evaluar reglas de retenciÃ³n por cuenta');
+                return fallbackADraft(payload, 'Sin distribuciones para evaluar reglas de retención por cuenta');
             }
 
             const activeWtSet = new Set(activeWtCodes);
@@ -1036,7 +1036,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 if (!reglaPorCuenta.has(accountCode)) {
                     return fallbackADraft(
                         payload,
-                        `Cuenta ${accountCode} sin regla de retenciÃ³n matriculada para NIT ${nit}`
+                        `Cuenta ${accountCode} sin regla de retención matriculada para NIT ${nit}`
                     );
                 }
                 const codes = reglaPorCuenta.get(accountCode) || [];
@@ -1045,7 +1045,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                     if (!activeWtSet.has(code)) {
                         return fallbackADraft(
                             payload,
-                            `RetenciÃ³n ${code} de la regla no estÃ¡ activa en SAP para ${cardCode}`
+                            `Retención ${code} de la regla no está activa en SAP para ${cardCode}`
                         );
                     }
                     wtSubBasePorRegla.set(code, (wtSubBasePorRegla.get(code) || 0) + lineVal);
@@ -1065,7 +1065,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             if (!combinacionPermitida) {
                 return fallbackADraft(
                     payload,
-                    `CombinaciÃ³n de retenciones requiere revisiÃ³n manual (${activeWtCodes.join(', ')})`
+                    `Combinación de retenciones requiere revisión manual (${activeWtCodes.join(', ')})`
                 );
             }
         }
@@ -1086,7 +1086,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                         .update({
                             Gestion_Contabilidad: 'Procesado',
                             FechaProcesado: new Date().toISOString(),
-                            DigitadoPor: 'ContabilizaciÃ³n AutomÃ¡tica',
+                            DigitadoPor: 'Contabilización Automática',
                             updated_at: new Date().toISOString(),
                         })
                         .eq('ID', Number(itemId));
@@ -1106,7 +1106,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             };
         }
 
-        // 6.4 Construir DocumentLines y DocumentAdditionalExpenses (Cuenta Puente â†’ Copiar de IR | Gastos/Servicios â†’ ArtÃ­culos + validaciÃ³n IVA)
+        // 6.4 Construir DocumentLines y DocumentAdditionalExpenses (Cuenta Puente → Copiar de IR | Gastos/Servicios → Artículos + validación IVA)
         const documentLines: any[] = [];
         const documentAdditionalExpenses: any[] = [];
         const invoiceSubtotal = Number(total) || Number(xmlMeta?.subtotal) || 0;
@@ -1114,7 +1114,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         if (isCuentaPuente) {
             const entradas = normalizarEntradasMercancia(entradasMercancia);
             if (entradas.length === 0) {
-                return fallbackADraft(payload, 'Cuenta Puente sin Entrada de MercancÃ­as (IR) asociada');
+                return fallbackADraft(payload, 'Cuenta Puente sin Entrada de Mercancías (IR) asociada');
             }
 
             let sumEntriesSubtotal = 0;
@@ -1128,7 +1128,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                     docEntryToUse = lookupRes.data?.value?.[0]?.DocEntry;
                 }
                 if (!docEntryToUse) {
-                    return fallbackADraft(payload, `No se encontrÃ³ Entrada de MercancÃ­as abierta IR ${ent.docNum} en SAP`);
+                    return fallbackADraft(payload, `No se encontró Entrada de Mercancías abierta IR ${ent.docNum} en SAP`);
                 }
 
                 const pdnRes = await sapRequestWithRetry(
@@ -1136,7 +1136,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                     { method: 'GET', headers: authHeaders }
                 );
                 if (pdnRes.status !== 200 || pdnRes.data?.DocumentStatus !== 'bost_Open') {
-                    return fallbackADraft(payload, `Entrada IR ${ent.docNum} no estÃ¡ abierta en SAP`);
+                    return fallbackADraft(payload, `Entrada IR ${ent.docNum} no está abierta en SAP`);
                 }
                 if (String(pdnRes.data.CardCode) !== cardCode) {
                     return fallbackADraft(payload, `Entrada IR ${ent.docNum} pertenece a otro CardCode (${pdnRes.data.CardCode})`);
@@ -1144,7 +1144,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
 
                 const openLines = (pdnRes.data.DocumentLines || []).filter((l: any) => l.LineStatus === 'bost_Open');
                 if (openLines.length === 0) {
-                    return fallbackADraft(payload, `Entrada IR ${ent.docNum} no tiene lÃ­neas abiertas`);
+                    return fallbackADraft(payload, `Entrada IR ${ent.docNum} no tiene líneas abiertas`);
                 }
 
                 sumEntriesSubtotal += (Number(pdnRes.data.DocTotal) || 0) - (Number(pdnRes.data.VatSum) || 0);
@@ -1156,7 +1156,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                     });
                 }
 
-                // Copiar tambiÃ©n los Gastos Adicionales abiertos de la Entrada de MercancÃ­as (SAP SL no los copia automÃ¡ticamente con BaseType: 20)
+                // Copiar también los Gastos Adicionales abiertos de la Entrada de Mercancías (SAP SL no los copia automáticamente con BaseType: 20)
                 const openExpenses = (pdnRes.data.DocumentAdditionalExpenses || []).filter(
                     (e: any) => e.Status === 'bost_Open' && Number(e.LineTotal || 0) !== 0
                 );
@@ -1184,7 +1184,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 }
             }
 
-            // Regla confirmada: si el valor de la Cuenta Puente difiere del de la Entrada IR â†’ preliminar
+            // Regla confirmada: si el valor de la Cuenta Puente difiere del de la Entrada IR → preliminar
             if (Math.abs(sumEntriesSubtotal - invoiceSubtotal) > 50) {
                 return fallbackADraft(
                     payload,
@@ -1195,7 +1195,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             // Gastos / Servicios: mapear contra Articulos y validar IVA exacto contra datosXml.iva
             const [articulosRes, ccRes] = await Promise.all([
                 supabaseAdmin.from('Articulos').select('ItemCode, Dscription, TaxCode, AcctCode'),
-                supabaseAdmin.from('Centro_costos').select('codigo, "TÃ­tulo"'),
+                supabaseAdmin.from('Centro_costos').select('codigo, "Título"'),
             ]);
             const articulos = articulosRes.data || [];
             const ccCatalog = ccRes.data || [];
@@ -1209,7 +1209,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 const accountCode = acctMatch ? acctMatch[1] : rawAccount;
                 const mapped = articulos.find((a: any) => String(a.AcctCode) === String(accountCode));
                 if (!mapped || !mapped.ItemCode) {
-                    return fallbackADraft(payload, `Cuenta ${accountCode} sin artÃ­culo asociado en Supabase`);
+                    return fallbackADraft(payload, `Cuenta ${accountCode} sin artículo asociado en Supabase`);
                 }
 
                 const taxCode = String(mapped.TaxCode || 'IVADC3').substring(0, 8);
@@ -1220,7 +1220,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 if (rawCC && !rawCC.toLowerCase().includes('no aplica') && !rawCC.toLowerCase().startsWith('n/a')) {
                     const matchedCC = ccCatalog.find(
                         (c: any) =>
-                            `${c.codigo ? c.codigo + ' - ' : ''}${c['TÃ­tulo']}` === rawCC ||
+                            `${c.codigo ? c.codigo + ' - ' : ''}${c['Título']}` === rawCC ||
                             c.codigo === rawCC.split(' - ')[0]?.trim()
                     );
                     costCenter = matchedCC?.codigo || rawCC.split(' - ')[0]?.trim() || '';
@@ -1245,7 +1245,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             }
 
             if (pendingLines.length === 0) {
-                return fallbackADraft(payload, 'Sin lÃ­neas de distribuciÃ³n vÃ¡lidas');
+                return fallbackADraft(payload, 'Sin líneas de distribución válidas');
             }
 
             // Consultar tarifas reales de los TaxCodes en SAP para validar contra el IVA del XML
@@ -1274,7 +1274,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 expectedVat += (Number(line.LineTotal) * rate) / 100;
             }
 
-            // Si el XML no trajo bloque de IVA (ej. transporte excluido de IVA), pero todos los artÃ­culos
+            // Si el XML no trajo bloque de IVA (ej. transporte excluido de IVA), pero todos los artículos
             // tienen tarifa 0% (IVADEX) y el total del XML coincide con el subtotal, inferimos IVA = 0.
             let xmlIvaValue: number | null =
                 xmlMeta?.iva !== null && xmlMeta?.iva !== undefined ? Number(xmlMeta.iva) : null;
@@ -1299,7 +1299,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         }
 
         // 6.5 Crear Factura de Proveedores definitiva en SAP (POST /PurchaseInvoices)
-        const finalComments = `Proveedor: ${cardName} | Factura: ${nroFactura} | ID: ${itemId || 'N/A'} | ContabilizaciÃ³n AutomÃ¡tica | Obs: ${observations || ''}`;
+        const finalComments = `Proveedor: ${cardName} | Factura: ${nroFactura} | ID: ${itemId || 'N/A'} | Contabilización Automática | Obs: ${observations || ''}`;
         const invoiceBody: any = {
             DocType: 'dDocument_Items',
             CardCode: cardCode,
@@ -1321,9 +1321,9 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             invoiceBody.DocNum = consecutivoValue;
         }
 
-        // Filtrar retenciones segÃºn la base mÃ­nima configurada en SAP (U_HBT_BasMin)
+        // Filtrar retenciones según la base mínima configurada en SAP (U_HBT_BasMin)
         // Si el proveedor usa reglas por cuenta, valida cada WTCode contra su propia sub-base
-        // y soporta mÃºltiples retenciones en la fuente simultÃ¡neas con bases parciales.
+        // y soporta múltiples retenciones en la fuente simultáneas con bases parciales.
         let wtCodesAplicables: string[] = [];
         const wtCustomBaseMap = new Map<string, number>();
 
@@ -1367,7 +1367,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         }
 
         console.log(
-            `[AutoSAP] [${nroFactura}] Contabilizando factura definitiva (CardCode=${cardCode}, DocDate=${fechaEmision}, Base=${invoiceSubtotal}, WT=${wtCodesAplicables.join('+') || 'Sin retenciÃ³n'}, Puente=${isCuentaPuente})...`
+            `[AutoSAP] [${nroFactura}] Contabilizando factura definitiva (CardCode=${cardCode}, DocDate=${fechaEmision}, Base=${invoiceSubtotal}, WT=${wtCodesAplicables.join('+') || 'Sin retención'}, Puente=${isCuentaPuente})...`
         );
 
         let postRes = await sapRequestWithRetry(`${baseUrl}/PurchaseInvoices`, {
@@ -1376,12 +1376,12 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             body: JSON.stringify(invoiceBody),
         });
 
-        // Si SAP rechaza por la validaciÃ³n de precio vs Entrada de MercancÃ­as (> 1000 pesos),
-        // reintentar cambiando U_AutPrecioFacProv ('ValidaciÃ³n E almacÃ©n vs Factur') a 'SI'
+        // Si SAP rechaza por la validación de precio vs Entrada de Mercancías (> 1000 pesos),
+        // reintentar cambiando U_AutPrecioFacProv ('Validación E almacén vs Factur') a 'SI'
         if (postRes.status !== 201 && postRes.status !== 200) {
             const firstErr = String(postRes.data?.error?.message?.value || JSON.stringify(postRes.data || ''));
             if (/precio de item de factura superior al de la entrada de mcia/i.test(firstErr)) {
-                console.log(`[AutoSAP] [${nroFactura}] Reintentando con U_AutPrecioFacProv='SI' por validaciÃ³n SP# de precio vs Entrada...`);
+                console.log(`[AutoSAP] [${nroFactura}] Reintentando con U_AutPrecioFacProv='SI' por validación SP# de precio vs Entrada...`);
                 invoiceBody.U_AutPrecioFacProv = 'SI';
                 postRes = await sapRequestWithRetry(`${baseUrl}/PurchaseInvoices`, {
                     method: 'POST',
@@ -1393,17 +1393,17 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
 
         if (postRes.status !== 201 && postRes.status !== 200) {
             const sapErr = postRes.data?.error?.message?.value || JSON.stringify(postRes.data);
-            console.warn(`[AutoSAP] [${nroFactura}] SAP rechazÃ³ PurchaseInvoices (${postRes.status}): ${sapErr}. Cayendo a preliminar.`);
-            // Logout antes de fallback para no dejar sesiÃ³n abierta
+            console.warn(`[AutoSAP] [${nroFactura}] SAP rechazó PurchaseInvoices (${postRes.status}): ${sapErr}. Cayendo a preliminar.`);
+            // Logout antes de fallback para no dejar sesión abierta
             await sapRequest(`${baseUrl}/Logout`, { method: 'POST', headers: { Cookie: cookieHeader } }).catch(() => {});
             cookieHeader = '';
-            return fallbackADraft(payload, `SAP rechazÃ³ contabilizaciÃ³n directa: ${sapErr}`);
+            return fallbackADraft(payload, `SAP rechazó contabilización directa: ${sapErr}`);
         }
 
         const created = postRes.data;
-        console.log(`[AutoSAP] [${nroFactura}] âœ… Contabilizada en SAP: DocEntry=${created.DocEntry}, DocNum=${created.DocNum}, TransNum=${created.TransNum}`);
+        console.log(`[AutoSAP] [${nroFactura}] ✅ Contabilizada en SAP: DocEntry=${created.DocEntry}, DocNum=${created.DocNum}, TransNum=${created.TransNum}`);
 
-        // 6.6 Marcar Procesado en Supabase INMEDIATAMENTE despuÃ©s de crear la factura en SAP
+        // 6.6 Marcar Procesado en Supabase INMEDIATAMENTE después de crear la factura en SAP
         // (antes del PATCH al asiento y Logout, para que nunca quede en 'Por Procesar' si ocurre un timeout posterior)
         if (itemId && !isNaN(Number(itemId))) {
             try {
@@ -1412,7 +1412,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                     .update({
                         Gestion_Contabilidad: 'Procesado',
                         FechaProcesado: new Date().toISOString(),
-                        DigitadoPor: 'ContabilizaciÃ³n AutomÃ¡tica',
+                        DigitadoPor: 'Contabilización Automática',
                         updated_at: new Date().toISOString(),
                     })
                     .eq('ID', Number(itemId));
@@ -1420,11 +1420,11 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                     console.warn(`[AutoSAP] [${nroFactura}] Error marcando Procesado en Supabase:`, markErr.message);
                 }
             } catch (upErr: any) {
-                console.warn(`[AutoSAP] [${nroFactura}] ExcepciÃ³n marcando Procesado en Supabase:`, upErr?.message || upErr);
+                console.warn(`[AutoSAP] [${nroFactura}] Excepción marcando Procesado en Supabase:`, upErr?.message || upErr);
             }
         }
 
-        // 6.7 Completar campos de localizaciÃ³n HBT en el asiento contable (U_HBT_Tercero, U_HBT_Impuesto, U_HBT_Base, U_HBT_TarRet)
+        // 6.7 Completar campos de localización HBT en el asiento contable (U_HBT_Tercero, U_HBT_Impuesto, U_HBT_Base, U_HBT_TarRet)
         if (created?.TransNum) {
             await actualizarCamposHbtEnAsiento(
                 baseUrl,
@@ -1457,463 +1457,12 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
 }
 
 /**
- * Obtiene la TRM / tasa de cambio para (currency, fechaIso) en SAP.
- * Si SAP no la tiene registrada para esa fecha, consulta la tasa oficial (datos.gov.co para USD,
- * datos.gov.co + frankfurter.app histÃ³rico para EUR) y la registra en SAP vÃ­a SBOBobService_SetCurrencyRate.
- */
-async function obtenerYAsegurarTrmEnSap(
-    baseUrl: string,
-    authHeaders: Record<string, string>,
-    currency: string,
-    fechaIso: string
-): Promise<{ ok: boolean; rate?: number; error?: string }> {
-    const cur = String(currency || 'USD').trim().toUpperCase();
-    if (cur === 'COP' || cur === '$') {
-        return { ok: true, rate: 1 };
-    }
-
-    const sapDate = fechaIso.replace(/-/g, ''); // YYYYMMDD
-
-    // 1. Consultar si SAP ya tiene la tasa registrada para esa fecha
-    try {
-        const getRes = await sapRequestWithRetry(`${baseUrl}/SBOBobService_GetCurrencyRate`, {
-            method: 'POST',
-            headers: authHeaders,
-            body: JSON.stringify({ Currency: cur, Date: sapDate }),
-        });
-        if (getRes.status === 200) {
-            const rawRate = typeof getRes.data === 'number' ? getRes.data : Number(getRes.data?.value ?? getRes.data);
-            if (Number.isFinite(rawRate) && rawRate > 0) {
-                console.log(`[AutoSAP-IMP] TRM encontrada en SAP para ${cur} (${fechaIso}): ${rawRate}`);
-                return { ok: true, rate: rawRate };
-            }
-        }
-    } catch (e: any) {
-        console.warn(`[AutoSAP-IMP] No se encontrÃ³ TRM en SAP para ${cur} (${fechaIso}):`, e?.message || e);
-    }
-
-    // 2. Consultar TRM oficial histÃ³rica en datos.gov.co (Superfinanciera)
-    try {
-        const apiDate = `${fechaIso}T00:00:00.000`;
-        const usdUrl = `https://www.datos.gov.co/resource/32sa-8pi3.json?$where=vigenciadesde<='${apiDate}' AND vigenciahasta>='${apiDate}'`;
-        let usdRate: number | null = null;
-
-        const r1 = await fetch(usdUrl);
-        if (r1.ok) {
-            const d1 = await r1.json().catch(() => []);
-            if (Array.isArray(d1) && d1.length > 0 && d1[0]?.valor) {
-                usdRate = parseFloat(String(d1[0].valor));
-            }
-        }
-        if (!usdRate || !Number.isFinite(usdRate)) {
-            const r2 = await fetch(
-                `https://www.datos.gov.co/resource/32sa-8pi3.json?$where=vigenciadesde<='${fechaIso}T23:59:59.999'&$order=vigenciadesde DESC&$limit=1`
-            );
-            if (r2.ok) {
-                const d2 = await r2.json().catch(() => []);
-                if (Array.isArray(d2) && d2.length > 0 && d2[0]?.valor) {
-                    usdRate = parseFloat(String(d2[0].valor));
-                }
-            }
-        }
-        if (!usdRate || !Number.isFinite(usdRate) || usdRate <= 0) {
-            return { ok: false, error: `No se pudo obtener TRM USD oficial para ${fechaIso}` };
-        }
-
-        let finalRate = Math.round(usdRate * 100) / 100;
-        if (cur === 'EUR') {
-            const crossRes = await fetch(`https://api.frankfurter.app/${fechaIso}?from=USD&to=EUR`);
-            if (!crossRes.ok) {
-                return { ok: false, error: `No se pudo obtener tasa histÃ³rica USD/EUR para ${fechaIso}` };
-            }
-            const crossData = await crossRes.json().catch(() => null);
-            const eurFactor = Number(crossData?.rates?.EUR);
-            if (!Number.isFinite(eurFactor) || eurFactor <= 0) {
-                return { ok: false, error: `Tasa USD/EUR invÃ¡lida para ${fechaIso}` };
-            }
-            finalRate = Math.round((usdRate / eurFactor) * 100) / 100;
-        } else if (cur !== 'USD') {
-            return { ok: false, error: `Moneda no soportada para TRM automÃ¡tica: ${cur}` };
-        }
-
-        // 3. Registrar la tasa en SAP para que acepte la factura en esa fecha
-        const setRes = await sapRequestWithRetry(`${baseUrl}/SBOBobService_SetCurrencyRate`, {
-            method: 'POST',
-            headers: authHeaders,
-            body: JSON.stringify({
-                Currency: cur,
-                Rate: String(finalRate),
-                RateDate: sapDate,
-            }),
-        });
-        if (setRes.status !== 200 && setRes.status !== 204) {
-            console.warn(`[AutoSAP-IMP] Advertencia cargando TRM en SAP (${setRes.status}):`, setRes.data);
-        } else {
-            console.log(`[AutoSAP-IMP] âœ… TRM ${cur} (${fechaIso}) registrada en SAP: ${finalRate}`);
-        }
-
-        return { ok: true, rate: finalRate };
-    } catch (e: any) {
-        return { ok: false, error: `Error obteniendo TRM para ${cur} (${fechaIso}): ${e?.message || e}` };
-    }
-}
-
-/**
- * Descarga el PDF/imagen adjunto de Radicados_de_importacion y extrae fecha_emision, moneda y total vÃ­a Gemini Vision.
- */
-async function extraerDatosRadicadoPdf(itemId?: string | number): Promise<DatosXmlFactura | null> {
-    if (!itemId || isNaN(Number(itemId))) return null;
-    try {
-        const { data: row } = await supabaseAdmin
-            .from('Radicados_de_importacion')
-            .select('adjuntos_url, datos_ocr')
-            .eq('id', Number(itemId))
-            .maybeSingle();
-
-        if (row?.datos_ocr?.fecha_emision && row?.datos_ocr?.total_xml != null) {
-            return row.datos_ocr as DatosXmlFactura;
-        }
-
-        const rawUrl = String(row?.adjuntos_url || '').trim();
-        if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return null;
-
-        let fileBuffer: Buffer | null = null;
-        if (rawUrl.includes('sharepoint.com')) {
-            const spFile = await fetchSharePointFileByDirectUrl(rawUrl);
-            if (spFile?.buffer) fileBuffer = Buffer.from(spFile.buffer);
-        } else {
-            const res = await fetch(rawUrl);
-            if (res.ok) {
-                const ab = await res.arrayBuffer();
-                if (ab.byteLength > 100) fileBuffer = Buffer.from(ab);
-            }
-        }
-        if (!fileBuffer) return null;
-
-        const mimeType = detectarMimeTypeArchivo(fileBuffer, rawUrl);
-        const geminiMeta = await extraerDatosConGeminiVision(fileBuffer, mimeType, itemId);
-        if (!geminiMeta) return null;
-
-        // Guardar cache en datos_ocr (si la columna ya existe)
-        try {
-            await supabaseAdmin
-                .from('Radicados_de_importacion')
-                .update({ datos_ocr: geminiMeta })
-                .eq('id', Number(itemId));
-        } catch {}
-
-        return geminiMeta;
-    } catch (e: any) {
-        console.warn(`[AutoSAP-IMP] Error extrayendo PDF del radicado ${itemId}:`, e?.message || e);
-        return null;
-    }
-}
-
-/**
- * ContabilizaciÃ³n automÃ¡tica en SAP para Radicados de ImportaciÃ³n (USD, EUR o COP):
- * - Aplica a todos los radicados aprobados con proveedor del exterior (PE*).
- * - Lee fecha de emisiÃ³n, moneda y total desde el PDF adjunto con Gemini Vision.
- * - Valida que el monto del radicado coincida con el total del PDF (tolerancia 1 USD/EUR o 50 COP).
- * - Obtiene (y registra si falta) la TRM exacta de la fecha de emisiÃ³n de la factura.
- * - Contabiliza en cuenta 14650505 (Item ZZCC01-0162-000-0000), IVADEX, sin retenciones,
- *   consecutivo manual (3001XXX) y observaciones limpias tal como fueron digitadas.
- * - Si falta algÃºn dato o falla alguna validaciÃ³n, cae automÃ¡ticamente a preliminar (createSapDraft).
- */
-export async function procesarRadicadoImportacionOSapDraft(payload: AutoSapPayload): Promise<AutoSapResult> {
-    const {
-        nit,
-        total,
-        distribuciones,
-        anticipo,
-        anticipoTexto,
-        observations,
-        nroFactura,
-        itemId,
-        consecutivo,
-        docCurrency,
-    } = payload;
-
-    // 1. Excluir Notas CrÃ©dito
-    if (/^NC(?:CP|[-\d\s])/i.test(String(nroFactura || '').trim())) {
-        return fallbackADraft(payload, 'Nota CrÃ©dito de importaciÃ³n siempre va a preliminar');
-    }
-
-    // 2. Excluir Anticipos y Compras con Tarjeta
-    const anticipoLower = String(anticipoTexto || anticipo || '').toLowerCase();
-    if (
-        anticipo === 't' ||
-        anticipoLower === 'true' ||
-        anticipoLower.includes('con anticipo') ||
-        anticipoLower.includes('tarjeta')
-    ) {
-        return fallbackADraft(payload, 'Radicado con anticipo o tarjeta va a preliminar');
-    }
-
-    // 3. Leer PDF adjunto con Gemini Vision para obtener fecha de emisiÃ³n, moneda y total
-    const ocrMeta = await extraerDatosRadicadoPdf(itemId);
-    if (ocrMeta?.es_nota_credito) {
-        return fallbackADraft(payload, 'Nota CrÃ©dito detectada en PDF de importaciÃ³n');
-    }
-
-    const fechaEmision =
-        ocrMeta?.fecha_emision && /^\d{4}-\d{2}-\d{2}$/.test(ocrMeta.fecha_emision)
-            ? ocrMeta.fecha_emision
-            : null;
-    if (!fechaEmision) {
-        return fallbackADraft(payload, 'No se pudo extraer fecha de emisiÃ³n del PDF de importaciÃ³n');
-    }
-
-    // 4. Determinar moneda (prioridad: moneda seleccionada en el radicado -> moneda del PDF -> USD)
-    const rawCur = String(docCurrency || ocrMeta?.moneda || 'USD').trim().toUpperCase();
-    const monedaFinal = ['USD', 'EUR', 'COP'].includes(rawCur) ? rawCur : 'USD';
-
-    // 5. Validar cruce de valor (Monto digitado en radicado vs Total leÃ­do en el PDF)
-    const montoRadicado = Number(String(total ?? 0).replace(/[^0-9.-]/g, '')) || 0;
-    if (montoRadicado <= 0) {
-        return fallbackADraft(payload, 'Monto del radicado invÃ¡lido o en cero');
-    }
-    if (ocrMeta?.total_xml != null && ocrMeta.total_xml > 0) {
-        const tolerancia = monedaFinal === 'COP' ? 50 : 1;
-        const diff = Math.abs(montoRadicado - ocrMeta.total_xml);
-        if (diff > tolerancia) {
-            return fallbackADraft(
-                payload,
-                `Diferencia de valor entre radicado (${montoRadicado} ${monedaFinal}) y PDF (${ocrMeta.total_xml})`
-            );
-        }
-    }
-
-    // 6. Autenticar en SAP
-    const loginUrl = process.env.SAP_API_URL || 'https://200.7.96.194:50000/b1s/v1/Login';
-    const baseUrl = loginUrl.replace('/Login', '');
-    let password = (process.env.SAP_PASSWORD || '2023Fir#.*').trim();
-    if (password === '2023Fir' || password === '"2023Fir') {
-        password = '2023Fir#.*';
-    }
-
-    let cookieHeader = '';
-    try {
-        const loginRes = await sapRequestWithRetry(loginUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                CompanyDB: (process.env.SAP_COMPANY_DB || 'Firplak_SA').trim(),
-                Password: password,
-                UserName: (process.env.SAP_USERNAME || 'manager').trim(),
-                Language: 23,
-            }),
-        });
-        if (loginRes.status !== 200) {
-            return fallbackADraft(payload, `No se pudo autenticar en SAP (${loginRes.status})`);
-        }
-        const setCookies = loginRes.headers['set-cookie'];
-        cookieHeader = Array.isArray(setCookies)
-            ? setCookies.map((c: string) => c.split(';')[0]).join('; ')
-            : '';
-        const authHeaders: Record<string, string> = {
-            'Content-Type': 'application/json',
-            Cookie: cookieHeader,
-        };
-
-        // 6.1 Buscar Socio de Negocio (priorizando PE* para importaciones)
-        const nitVariants = construirVariantesNit(nit);
-        const bpMap = new Map<string, any>();
-        for (const variant of nitVariants) {
-            const safeV = variant.replace(/'/g, "''");
-            const filter = encodeURIComponent(
-                `FederalTaxID eq '${safeV}' or FederalTaxID eq '${safeV}-0' or startswith(FederalTaxID,'${safeV}-') or contains(CardCode,'${safeV}')`
-            );
-            const bpRes = await sapRequestWithRetry(
-                `${baseUrl}/BusinessPartners?$filter=${filter}&$select=CardCode,CardName,CardType,FederalTaxID,Currency,Frozen`,
-                { method: 'GET', headers: authHeaders }
-            );
-            if (bpRes.status === 200 && Array.isArray(bpRes.data?.value)) {
-                for (const bp of bpRes.data.value) {
-                    if (bp.CardType === 'cSupplier' && bp.Frozen !== 'tYES') {
-                        bpMap.set(bp.CardCode, bp);
-                    }
-                }
-            }
-            if (bpMap.size > 0) break;
-        }
-
-        const suppliers = Array.from(bpMap.values());
-        if (suppliers.length === 0) {
-            return fallbackADraft(payload, `No se encontrÃ³ socio de negocio proveedor en SAP para NIT ${nit}`);
-        }
-        const selectedBp =
-            suppliers.find((s) => String(s.CardCode).toUpperCase().startsWith('PE')) ||
-            suppliers.find((s) => String(s.CardCode).toUpperCase().startsWith('PN')) ||
-            suppliers.find((s) => String(s.CardCode).toUpperCase().startsWith('AC')) ||
-            suppliers[0];
-
-        const cardCode = String(selectedBp.CardCode);
-
-        // 6.2 Verificar si la factura ya existe en SAP (CardCode + NumAtCard)
-        const safeRef = String(nroFactura || '').trim().replace(/'/g, "''");
-        if (safeRef) {
-            const dupFilter = encodeURIComponent(
-                `CardCode eq '${cardCode.replace(/'/g, "''")}' and NumAtCard eq '${safeRef}' and Cancelled eq 'tNO'`
-            );
-            const dupRes = await sapRequestWithRetry(
-                `${baseUrl}/PurchaseInvoices?$filter=${dupFilter}&$select=DocEntry,DocNum,TransNum&$top=1`,
-                { method: 'GET', headers: authHeaders }
-            );
-            const existing = dupRes.data?.value?.[0];
-            if (existing) {
-                console.log(`[AutoSAP-IMP] [${nroFactura}] Ya existe en SAP (DocEntry=${existing.DocEntry}, DocNum=${existing.DocNum}).`);
-                if (itemId && !isNaN(Number(itemId))) {
-                    await supabaseAdmin
-                        .from('Radicados_de_importacion')
-                        .update({
-                            Gestion_Contabilidad: 'Procesado',
-                            FechaProcesado: new Date().toISOString(),
-                            DigitadoPor: 'ContabilizaciÃ³n AutomÃ¡tica',
-                        })
-                        .eq('id', Number(itemId));
-                }
-                return {
-                    success: true,
-                    autoPosted: true,
-                    alreadyExists: true,
-                    invoiceId: existing.DocEntry,
-                    docNum: existing.DocNum,
-                    transNum: existing.TransNum,
-                    cardCode,
-                    wtCode: null,
-                };
-            }
-        }
-
-        // 6.3 Obtener / asegurar TRM exacta para la fecha de emisiÃ³n
-        const trmRes = await obtenerYAsegurarTrmEnSap(baseUrl, authHeaders, monedaFinal, fechaEmision);
-        if (!trmRes.ok || !trmRes.rate) {
-            return fallbackADraft(payload, trmRes.error || `No se pudo obtener TRM para ${monedaFinal} (${fechaEmision})`);
-        }
-
-        // 6.4 Resolver cuenta y artÃ­culo (por defecto 14650505 / ZZCC01-0162-000-0000)
-        let targetAccount = '14650505';
-        if (Array.isArray(distribuciones) && distribuciones.length > 0) {
-            const firstCuenta = String(distribuciones[0]?.cuenta || '');
-            const accM = firstCuenta.match(/\b(\d{6,10})\b/);
-            if (accM) targetAccount = accM[1];
-        }
-        let targetItemCode = 'ZZCC01-0162-000-0000';
-        if (targetAccount !== '14650505') {
-            const itemRes = await sapRequestWithRetry(
-                `${baseUrl}/Items?$filter=${encodeURIComponent(`startswith(ItemCode,'ZZCC')`)}&$select=ItemCode,ItemName,ItemWarehouseInfoCollection&$top=200`,
-                { method: 'GET', headers: authHeaders }
-            );
-            const matchedItem = (itemRes.data?.value || []).find((it: any) =>
-                String(it.ItemName || '').includes(targetAccount)
-            );
-            if (matchedItem?.ItemCode) targetItemCode = matchedItem.ItemCode;
-        }
-
-        // 6.5 Construir POST /PurchaseInvoices con observaciones limpias y sin retenciones
-        const cleanComments = String(observations || '').trim().substring(0, 250);
-        const numericConsecutivo = Number(String(consecutivo || '').replace(/\D/g, ''));
-
-        const invoiceBody: any = {
-            DocType: 'dDocument_Items',
-            CardCode: cardCode,
-            NumAtCard: String(nroFactura || '').substring(0, 100),
-            DocDate: fechaEmision,
-            TaxDate: fechaEmision,
-            DocCurrency: monedaFinal,
-            ...(monedaFinal !== 'COP' ? { DocRate: trmRes.rate } : {}),
-            DiscountPercent: 0,
-            Comments: cleanComments,
-            U_HBT_Tipo_Operacion: '10',
-            U_HBT_FecEntEfec: fechaEmision,
-            U_HBT_DocNoTributar: '01-A',
-            DocumentLines: [
-                {
-                    ItemCode: targetItemCode,
-                    AccountCode: targetAccount,
-                    Quantity: 1,
-                    UnitPrice: montoRadicado,
-                    Currency: monedaFinal,
-                    TaxCode: 'IVADEX',
-                    WTLiable: 'tNO',
-                },
-            ],
-        };
-
-        if (numericConsecutivo > 0 && !isNaN(numericConsecutivo)) {
-            invoiceBody.Series = -1;
-            invoiceBody.HandWritten = 'tYES';
-            invoiceBody.DocNum = numericConsecutivo;
-        }
-
-        console.log(
-            `[AutoSAP-IMP] [${nroFactura}] Contabilizando importaciÃ³n (CardCode=${cardCode}, DocNum=${numericConsecutivo || 'auto'}, DocDate=${fechaEmision}, ${montoRadicado} ${monedaFinal}, TRM=${trmRes.rate}, Obs="${cleanComments}")...`
-        );
-
-        const postRes = await sapRequestWithRetry(`${baseUrl}/PurchaseInvoices`, {
-            method: 'POST',
-            headers: authHeaders,
-            body: JSON.stringify(invoiceBody),
-        });
-
-        if (postRes.status !== 201 && postRes.status !== 200) {
-            const sapErr = postRes.data?.error?.message?.value || JSON.stringify(postRes.data);
-            console.warn(`[AutoSAP-IMP] [${nroFactura}] SAP rechazÃ³ importaciÃ³n (${postRes.status}): ${sapErr}. Cayendo a preliminar.`);
-            await sapRequest(`${baseUrl}/Logout`, { method: 'POST', headers: { Cookie: cookieHeader } }).catch(() => {});
-            cookieHeader = '';
-            return fallbackADraft(payload, `SAP rechazÃ³ importaciÃ³n: ${sapErr}`);
-        }
-
-        const created = postRes.data;
-        console.log(`[AutoSAP-IMP] [${nroFactura}] âœ… ImportaciÃ³n contabilizada en SAP: DocEntry=${created.DocEntry}, DocNum=${created.DocNum}, TransNum=${created.TransNum}`);
-
-        // Marcar Procesado inmediatamente en Supabase tras crear la factura en SAP
-        if (itemId && !isNaN(Number(itemId))) {
-            try {
-                await supabaseAdmin
-                    .from('Radicados_de_importacion')
-                    .update({
-                        Gestion_Contabilidad: 'Procesado',
-                        FechaProcesado: new Date().toISOString(),
-                        DigitadoPor: 'ContabilizaciÃ³n AutomÃ¡tica',
-                    })
-                    .eq('id', Number(itemId));
-            } catch (dbErr: any) {
-                console.warn(`[AutoSAP-IMP] No se pudo marcar Procesado en Supabase para ID ${itemId}:`, dbErr?.message || dbErr);
-            }
-        }
-
-        // Actualizar U_HBT_Tercero en el asiento contable
-        if (created?.TransNum) {
-            await actualizarCamposHbtEnAsiento(baseUrl, authHeaders, created, cardCode, new Map(), new Map());
-        }
-
-        return {
-            success: true,
-            autoPosted: true,
-            invoiceId: created.DocEntry,
-            docNum: created.DocNum,
-            transNum: created.TransNum,
-            cardCode,
-            wtCode: null,
-        };
-    } finally {
-        if (cookieHeader) {
-            await sapRequest(`${baseUrl}/Logout`, {
-                method: 'POST',
-                headers: { Cookie: cookieHeader },
-            }).catch(() => {});
-        }
-    }
-}
-
-/**
- * ContabilizaciÃ³n automÃ¡tica en SAP para Documentos Soporte (serie DSE activa, sin IVA / IVADEX).
+ * Contabilización automática en SAP para Documentos Soporte (serie DSE activa, sin IVA / IVADEX).
  * - Si cumple todas las validaciones: crea PurchaseInvoices definitivo en la serie DSE activa,
  *   aplica retenciones del tercero respetando U_HBT_BasMin y completa U_HBT_Tercero y campos HBT
  *   en el asiento contable. El documento queda listo en el Monitor de SGI/HBT como "Pendiente"
- *   para su transmisiÃ³n a la DIAN.
- * - Si no cumple alguna regla o SAP rechaza: cae automÃ¡ticamente a createSapDraft (preliminar).
+ *   para su transmisión a la DIAN.
+ * - Si no cumple alguna regla o SAP rechaza: cae automáticamente a createSapDraft (preliminar).
  */
 export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload): Promise<AutoSapResult> {
     const {
@@ -1949,16 +1498,16 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
 
     // 3. Excluir Cuenta Puente Proveedores (Documento Soporte es de servicios/gastos directos)
     if (tieneCuentaPuenteProveedores(distribuciones)) {
-        return fallbackADraft(payload, 'Documento Soporte con Cuenta Puente requiere revisiÃ³n manual');
+        return fallbackADraft(payload, 'Documento Soporte con Cuenta Puente requiere revisión manual');
     }
 
     // 3.5 Verificar lista blanca del tercero en Supabase (proveedores.contabilizacion_automatica)
     const habilitado = await proveedorHabilitadoAutoContabilizacion(nit);
     if (!habilitado) {
-        return fallbackADraft(payload, 'Proveedor no activado en lista de ContabilizaciÃ³n AutomÃ¡tica');
+        return fallbackADraft(payload, 'Proveedor no activado en lista de Contabilización Automática');
     }
 
-    // Determinar fecha de contabilizaciÃ³n a partir de la fecha_creacion del Documento Soporte
+    // Determinar fecha de contabilización a partir de la fecha_creacion del Documento Soporte
     const parseFechaColombia = (raw?: string | null): string | null => {
         if (!raw) return null;
         const s = String(raw).trim();
@@ -2064,7 +1613,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
             }
         }
 
-        // 4.3 Obtener Ãºltima serie DSE activa (objeto 18)
+        // 4.3 Obtener última serie DSE activa (objeto 18)
         const seriesRes = await sapRequestWithRetry(`${baseUrl}/SeriesService_GetDocumentSeries`, {
             method: 'POST',
             headers: authHeaders,
@@ -2076,7 +1625,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
 
         const activeDseSeries = dseSeriesList[0];
         if (!activeDseSeries?.Series) {
-            return fallbackADraft(payload, 'No se encontrÃ³ una serie DSE activa en SAP');
+            return fallbackADraft(payload, 'No se encontró una serie DSE activa en SAP');
         }
 
         // 4.4 Validar retenciones del tercero en SAP
@@ -2126,7 +1675,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
 
             const distList = Array.isArray(distribuciones) ? distribuciones : [];
             if (distList.length === 0) {
-                return fallbackADraft(payload, 'Sin distribuciones para evaluar reglas de retenciÃ³n por cuenta');
+                return fallbackADraft(payload, 'Sin distribuciones para evaluar reglas de retención por cuenta');
             }
 
             const activeWtSet = new Set(activeWtCodes);
@@ -2137,7 +1686,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
                 if (!reglaPorCuenta.has(accountCode)) {
                     return fallbackADraft(
                         payload,
-                        `Cuenta ${accountCode} sin regla de retenciÃ³n matriculada para NIT ${nit}`
+                        `Cuenta ${accountCode} sin regla de retención matriculada para NIT ${nit}`
                     );
                 }
                 const codes = reglaPorCuenta.get(accountCode) || [];
@@ -2146,7 +1695,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
                     if (!activeWtSet.has(code)) {
                         return fallbackADraft(
                             payload,
-                            `RetenciÃ³n ${code} de la regla no estÃ¡ activa en SAP para ${cardCode}`
+                            `Retención ${code} de la regla no está activa en SAP para ${cardCode}`
                         );
                     }
                     wtSubBasePorRegla.set(code, (wtSubBasePorRegla.get(code) || 0) + lineVal);
@@ -2166,15 +1715,15 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
             if (!combinacionPermitida) {
                 return fallbackADraft(
                     payload,
-                    `CombinaciÃ³n de retenciones requiere revisiÃ³n manual (${activeWtCodes.join(', ')})`
+                    `Combinación de retenciones requiere revisión manual (${activeWtCodes.join(', ')})`
                 );
             }
         }
 
-        // 4.5 Mapear lÃ­neas contra Articulos y Centro_costos (siempre TaxCode = 'IVADEX' en Documento Soporte)
+        // 4.5 Mapear líneas contra Articulos y Centro_costos (siempre TaxCode = 'IVADEX' en Documento Soporte)
         const [articulosRes, ccRes] = await Promise.all([
             supabaseAdmin.from('Articulos').select('ItemCode, Dscription, TaxCode, AcctCode'),
-            supabaseAdmin.from('Centro_costos').select('codigo, "TÃ­tulo"'),
+            supabaseAdmin.from('Centro_costos').select('codigo, "Título"'),
         ]);
         const articulos = articulosRes.data || [];
         const ccCatalog = ccRes.data || [];
@@ -2188,7 +1737,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
             const accountCode = acctMatch ? acctMatch[1] : rawAccount;
             const mapped = articulos.find((a: any) => String(a.AcctCode) === String(accountCode));
             if (!mapped || !mapped.ItemCode) {
-                return fallbackADraft(payload, `Cuenta ${accountCode} sin artÃ­culo asociado en Supabase`);
+                return fallbackADraft(payload, `Cuenta ${accountCode} sin artículo asociado en Supabase`);
             }
 
             const rawCC = String(dist.centroCosto || dist.centroCostos || '').trim();
@@ -2196,7 +1745,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
             if (rawCC && !rawCC.toLowerCase().includes('no aplica') && !rawCC.toLowerCase().startsWith('n/a')) {
                 const matchedCC = ccCatalog.find(
                     (c: any) =>
-                        `${c.codigo ? c.codigo + ' - ' : ''}${c['TÃ­tulo']}` === rawCC ||
+                        `${c.codigo ? c.codigo + ' - ' : ''}${c['Título']}` === rawCC ||
                         c.codigo === rawCC.split(' - ')[0]?.trim()
                 );
                 costCenter = matchedCC?.codigo || rawCC.split(' - ')[0]?.trim() || '';
@@ -2223,12 +1772,12 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
         }
 
         if (documentLines.length === 0) {
-            return fallbackADraft(payload, 'Documento Soporte sin lÃ­neas de distribuciÃ³n vÃ¡lidas');
+            return fallbackADraft(payload, 'Documento Soporte sin líneas de distribución válidas');
         }
 
         const docSubtotal = linesTotal > 0 ? linesTotal : (Number(total) || 0);
 
-        // Filtrar retenciones segÃºn la base mÃ­nima configurada en SAP (U_HBT_BasMin)
+        // Filtrar retenciones según la base mínima configurada en SAP (U_HBT_BasMin)
         const wtCodesAplicables = activeWtCodes.filter((code) => {
             const baseMin = wtBaseMinMap.get(code) || 0;
             return baseMin <= 0 || docSubtotal >= baseMin;
@@ -2242,7 +1791,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
 
         // 4.6 Crear Documento Soporte definitivo en SAP (POST /PurchaseInvoices con serie DSE)
         const nextNumStr = String(activeDseSeries.NextNumber || nroFactura || itemId || '').substring(0, 100);
-        const finalComments = `Proveedor: ${cardName} | Documento Soporte | ID: ${itemId || 'N/A'} | ContabilizaciÃ³n AutomÃ¡tica | Obs: ${observations || ''}`;
+        const finalComments = `Proveedor: ${cardName} | Documento Soporte | ID: ${itemId || 'N/A'} | Contabilización Automática | Obs: ${observations || ''}`;
 
         const invoiceBody: any = {
             DocType: 'dDocument_Items',
@@ -2265,7 +1814,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
         }
 
         console.log(
-            `[AutoSAP-DS] [ID ${itemId}] Contabilizando Documento Soporte (CardCode=${cardCode}, Series=${activeDseSeries.Series}/${activeDseSeries.Name}, Fecha=${fechaDocumento}, Base=${docSubtotal}, WT=${wtCodesAplicables.join('+') || 'Sin retenciÃ³n'})...`
+            `[AutoSAP-DS] [ID ${itemId}] Contabilizando Documento Soporte (CardCode=${cardCode}, Series=${activeDseSeries.Series}/${activeDseSeries.Name}, Fecha=${fechaDocumento}, Base=${docSubtotal}, WT=${wtCodesAplicables.join('+') || 'Sin retención'})...`
         );
 
         const postRes = await sapRequestWithRetry(`${baseUrl}/PurchaseInvoices`, {
@@ -2276,14 +1825,14 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
 
         if (postRes.status !== 201 && postRes.status !== 200) {
             const sapErr = postRes.data?.error?.message?.value || JSON.stringify(postRes.data);
-            console.warn(`[AutoSAP-DS] [ID ${itemId}] SAP rechazÃ³ Documento Soporte (${postRes.status}): ${sapErr}. Cayendo a preliminar.`);
+            console.warn(`[AutoSAP-DS] [ID ${itemId}] SAP rechazó Documento Soporte (${postRes.status}): ${sapErr}. Cayendo a preliminar.`);
             await sapRequest(`${baseUrl}/Logout`, { method: 'POST', headers: { Cookie: cookieHeader } }).catch(() => {});
             cookieHeader = '';
-            return fallbackADraft(payload, `SAP rechazÃ³ Documento Soporte: ${sapErr}`);
+            return fallbackADraft(payload, `SAP rechazó Documento Soporte: ${sapErr}`);
         }
 
         const created = postRes.data;
-        console.log(`[AutoSAP-DS] [ID ${itemId}] âœ… Documento Soporte contabilizado en SAP: DocEntry=${created.DocEntry}, DocNum=${created.DocNum}, TransNum=${created.TransNum}`);
+        console.log(`[AutoSAP-DS] [ID ${itemId}] ✅ Documento Soporte contabilizado en SAP: DocEntry=${created.DocEntry}, DocNum=${created.DocNum}, TransNum=${created.TransNum}`);
 
         // 4.7 Actualizar U_HBT_Tercero y campos HBT en el asiento contable
         if (created?.TransNum) {
@@ -2298,6 +1847,456 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
             transNum: created.TransNum,
             cardCode,
             wtCode: wtCodesAplicables.length > 0 ? wtCodesAplicables.join(' + ') : null,
+        };
+    } finally {
+        if (cookieHeader) {
+            await sapRequest(`${baseUrl}/Logout`, {
+                method: 'POST',
+                headers: { Cookie: cookieHeader },
+            }).catch(() => {});
+        }
+    }
+}
+
+/**
+ * Obtiene la TRM / tasa de cambio para (currency, fechaIso) en SAP.
+ * Si SAP no la tiene registrada para esa fecha, consulta la tasa oficial (datos.gov.co para USD,
+ * datos.gov.co + frankfurter.app histórico para EUR) y la registra en SAP vía SBOBobService_SetCurrencyRate.
+ */
+async function obtenerYAsegurarTrmEnSap(
+    baseUrl: string,
+    authHeaders: Record<string, string>,
+    currency: string,
+    fechaIso: string
+): Promise<{ ok: boolean; rate?: number; error?: string }> {
+    const cur = String(currency || 'USD').trim().toUpperCase();
+    if (cur === 'COP' || cur === '$') {
+        return { ok: true, rate: 1 };
+    }
+
+    const sapDate = fechaIso.replace(/-/g, ''); // YYYYMMDD
+
+    // 1. Consultar si SAP ya tiene la tasa registrada para esa fecha
+    try {
+        const getRes = await sapRequestWithRetry(`${baseUrl}/SBOBobService_GetCurrencyRate`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({ Currency: cur, Date: sapDate }),
+        });
+        if (getRes.status === 200) {
+            const rawRate = typeof getRes.data === 'number' ? getRes.data : Number(getRes.data?.value ?? getRes.data);
+            if (Number.isFinite(rawRate) && rawRate > 0) {
+                console.log(`[AutoSAP-IMP] TRM encontrada en SAP para ${cur} (${fechaIso}): ${rawRate}`);
+                return { ok: true, rate: rawRate };
+            }
+        }
+    } catch (e: any) {
+        console.warn(`[AutoSAP-IMP] No se encontró TRM en SAP para ${cur} (${fechaIso}):`, e?.message || e);
+    }
+
+    // 2. Consultar TRM oficial histórica en datos.gov.co (Superfinanciera)
+    try {
+        const apiDate = `${fechaIso}T00:00:00.000`;
+        const usdUrl = `https://www.datos.gov.co/resource/32sa-8pi3.json?$where=vigenciadesde<='${apiDate}' AND vigenciahasta>='${apiDate}'`;
+        let usdRate: number | null = null;
+
+        const r1 = await fetch(usdUrl);
+        if (r1.ok) {
+            const d1 = await r1.json().catch(() => []);
+            if (Array.isArray(d1) && d1.length > 0 && d1[0]?.valor) {
+                usdRate = parseFloat(String(d1[0].valor));
+            }
+        }
+        if (!usdRate || !Number.isFinite(usdRate)) {
+            const r2 = await fetch(
+                `https://www.datos.gov.co/resource/32sa-8pi3.json?$where=vigenciadesde<='${fechaIso}T23:59:59.999'&$order=vigenciadesde DESC&$limit=1`
+            );
+            if (r2.ok) {
+                const d2 = await r2.json().catch(() => []);
+                if (Array.isArray(d2) && d2.length > 0 && d2[0]?.valor) {
+                    usdRate = parseFloat(String(d2[0].valor));
+                }
+            }
+        }
+        if (!usdRate || !Number.isFinite(usdRate) || usdRate <= 0) {
+            return { ok: false, error: `No se pudo obtener TRM USD oficial para ${fechaIso}` };
+        }
+
+        let finalRate = Math.round(usdRate * 100) / 100;
+        if (cur === 'EUR') {
+            const crossRes = await fetch(`https://api.frankfurter.app/${fechaIso}?from=USD&to=EUR`);
+            if (!crossRes.ok) {
+                return { ok: false, error: `No se pudo obtener tasa histórica USD/EUR para ${fechaIso}` };
+            }
+            const crossData = await crossRes.json().catch(() => null);
+            const eurFactor = Number(crossData?.rates?.EUR);
+            if (!Number.isFinite(eurFactor) || eurFactor <= 0) {
+                return { ok: false, error: `Tasa USD/EUR inválida para ${fechaIso}` };
+            }
+            finalRate = Math.round((usdRate / eurFactor) * 100) / 100;
+        } else if (cur !== 'USD') {
+            return { ok: false, error: `Moneda no soportada para TRM automática: ${cur}` };
+        }
+
+        // 3. Registrar la tasa en SAP para que acepte la factura en esa fecha
+        const setRes = await sapRequestWithRetry(`${baseUrl}/SBOBobService_SetCurrencyRate`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({
+                Currency: cur,
+                Rate: String(finalRate),
+                RateDate: sapDate,
+            }),
+        });
+        if (setRes.status !== 200 && setRes.status !== 204) {
+            console.warn(`[AutoSAP-IMP] Advertencia cargando TRM en SAP (${setRes.status}):`, setRes.data);
+        } else {
+            console.log(`[AutoSAP-IMP] ✅ TRM ${cur} (${fechaIso}) registrada en SAP: ${finalRate}`);
+        }
+
+        return { ok: true, rate: finalRate };
+    } catch (e: any) {
+        return { ok: false, error: `Error obteniendo TRM para ${cur} (${fechaIso}): ${e?.message || e}` };
+    }
+}
+
+/**
+ * Descarga el PDF/imagen adjunto de Radicados_de_importacion y extrae fecha_emision, moneda y total vía Gemini Vision.
+ */
+async function extraerDatosRadicadoPdf(itemId?: string | number): Promise<DatosXmlFactura | null> {
+    if (!itemId || isNaN(Number(itemId))) return null;
+    try {
+        const { data: row } = await supabaseAdmin
+            .from('Radicados_de_importacion')
+            .select('adjuntos_url, datos_ocr')
+            .eq('id', Number(itemId))
+            .maybeSingle();
+
+        if (row?.datos_ocr?.fecha_emision && row?.datos_ocr?.total_xml != null) {
+            return row.datos_ocr as DatosXmlFactura;
+        }
+
+        const rawUrl = String(row?.adjuntos_url || '').trim();
+        if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return null;
+
+        let fileBuffer: Buffer | null = null;
+        if (rawUrl.includes('sharepoint.com')) {
+            const spFile = await fetchSharePointFileByDirectUrl(rawUrl);
+            if (spFile?.buffer) fileBuffer = Buffer.from(spFile.buffer);
+        } else {
+            const res = await fetch(rawUrl);
+            if (res.ok) {
+                const ab = await res.arrayBuffer();
+                if (ab.byteLength > 100) fileBuffer = Buffer.from(ab);
+            }
+        }
+        if (!fileBuffer) return null;
+
+        const mimeType = detectarMimeTypeArchivo(fileBuffer, rawUrl);
+        const geminiMeta = await extraerDatosConGeminiVision(fileBuffer, mimeType, itemId);
+        if (!geminiMeta) return null;
+
+        try {
+            await supabaseAdmin
+                .from('Radicados_de_importacion')
+                .update({ datos_ocr: geminiMeta })
+                .eq('id', Number(itemId));
+        } catch {}
+
+        return geminiMeta;
+    } catch (e: any) {
+        console.warn(`[AutoSAP-IMP] Error extrayendo PDF del radicado ${itemId}:`, e?.message || e);
+        return null;
+    }
+}
+
+/**
+ * Contabilización automática en SAP para Radicados de Importación (USD, EUR o COP):
+ * - Aplica a todos los radicados aprobados con proveedor del exterior (PE*).
+ * - Lee fecha de emisión, moneda y total desde el PDF adjunto con Gemini Vision.
+ * - Valida que el monto del radicado coincida con el total del PDF (tolerancia 1 USD/EUR o 50 COP).
+ * - Obtiene (y registra si falta) la TRM exacta de la fecha de emisión de la factura.
+ * - Contabiliza en cuenta 14650505 (Item ZZCC01-0162-000-0000), IVADEX, sin retenciones,
+ *   consecutivo manual (3001XXX) y observaciones limpias tal como fueron digitadas.
+ * - Si falta algún dato o falla alguna validación, cae automáticamente a preliminar (createSapDraft).
+ */
+export async function procesarRadicadoImportacionOSapDraft(payload: AutoSapPayload): Promise<AutoSapResult> {
+    const {
+        nit,
+        total,
+        distribuciones,
+        anticipo,
+        anticipoTexto,
+        observations,
+        nroFactura,
+        itemId,
+        consecutivo,
+        docCurrency,
+    } = payload;
+
+    // 1. Excluir Notas Crédito
+    if (/^NC(?:CP|[-\d\s])/i.test(String(nroFactura || '').trim())) {
+        return fallbackADraft(payload, 'Nota Crédito de importación siempre va a preliminar');
+    }
+
+    // 2. Excluir Anticipos y Compras con Tarjeta
+    const anticipoLower = String(anticipoTexto || anticipo || '').toLowerCase();
+    if (
+        anticipo === 't' ||
+        anticipoLower === 'true' ||
+        anticipoLower.includes('con anticipo') ||
+        anticipoLower.includes('tarjeta')
+    ) {
+        return fallbackADraft(payload, 'Radicado con anticipo o tarjeta va a preliminar');
+    }
+
+    // 3. Leer PDF adjunto con Gemini Vision para obtener fecha de emisión, moneda y total
+    const ocrMeta = await extraerDatosRadicadoPdf(itemId);
+    if (ocrMeta?.es_nota_credito) {
+        return fallbackADraft(payload, 'Nota Crédito detectada en PDF de importación');
+    }
+
+    const fechaEmision =
+        ocrMeta?.fecha_emision && /^\d{4}-\d{2}-\d{2}$/.test(ocrMeta.fecha_emision)
+            ? ocrMeta.fecha_emision
+            : null;
+    if (!fechaEmision) {
+        return fallbackADraft(payload, 'No se pudo extraer fecha de emisión del PDF de importación');
+    }
+
+    // 4. Determinar moneda (prioridad: moneda seleccionada en el radicado -> moneda del PDF -> USD)
+    const rawCur = String(docCurrency || ocrMeta?.moneda || 'USD').trim().toUpperCase();
+    const monedaFinal = ['USD', 'EUR', 'COP'].includes(rawCur) ? rawCur : 'USD';
+
+    // 5. Validar cruce de valor (Monto digitado en radicado vs Total leído en el PDF)
+    const montoRadicado = Number(String(total ?? 0).replace(/[^0-9.-]/g, '')) || 0;
+    if (montoRadicado <= 0) {
+        return fallbackADraft(payload, 'Monto del radicado inválido o en cero');
+    }
+    if (ocrMeta?.total_xml != null && ocrMeta.total_xml > 0) {
+        const tolerancia = monedaFinal === 'COP' ? 50 : 1;
+        const diff = Math.abs(montoRadicado - ocrMeta.total_xml);
+        if (diff > tolerancia) {
+            return fallbackADraft(
+                payload,
+                `Diferencia de valor entre radicado (${montoRadicado} ${monedaFinal}) y PDF (${ocrMeta.total_xml})`
+            );
+        }
+    }
+
+    // 6. Autenticar en SAP
+    const loginUrl = process.env.SAP_API_URL || 'https://200.7.96.194:50000/b1s/v1/Login';
+    const baseUrl = loginUrl.replace('/Login', '');
+    let password = (process.env.SAP_PASSWORD || '2023Fir#.*').trim();
+    if (password === '2023Fir' || password === '"2023Fir') {
+        password = '2023Fir#.*';
+    }
+
+    let cookieHeader = '';
+    try {
+        const loginRes = await sapRequestWithRetry(loginUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                CompanyDB: (process.env.SAP_COMPANY_DB || 'Firplak_SA').trim(),
+                Password: password,
+                UserName: (process.env.SAP_USERNAME || 'manager').trim(),
+                Language: 23,
+            }),
+        });
+        if (loginRes.status !== 200) {
+            return fallbackADraft(payload, `No se pudo autenticar en SAP (${loginRes.status})`);
+        }
+        const setCookies = loginRes.headers['set-cookie'];
+        cookieHeader = Array.isArray(setCookies)
+            ? setCookies.map((c: string) => c.split(';')[0]).join('; ')
+            : '';
+        const authHeaders: Record<string, string> = {
+            'Content-Type': 'application/json',
+            Cookie: cookieHeader,
+        };
+
+        // 6.1 Buscar Socio de Negocio (priorizando PE* para importaciones)
+        const nitVariants = construirVariantesNit(nit);
+        const bpMap = new Map<string, any>();
+        for (const variant of nitVariants) {
+            const safeV = variant.replace(/'/g, "''");
+            const filter = encodeURIComponent(
+                `FederalTaxID eq '${safeV}' or FederalTaxID eq '${safeV}-0' or startswith(FederalTaxID,'${safeV}-') or contains(CardCode,'${safeV}')`
+            );
+            const bpRes = await sapRequestWithRetry(
+                `${baseUrl}/BusinessPartners?$filter=${filter}&$select=CardCode,CardName,CardType,FederalTaxID,Currency,Frozen`,
+                { method: 'GET', headers: authHeaders }
+            );
+            if (bpRes.status === 200 && Array.isArray(bpRes.data?.value)) {
+                for (const bp of bpRes.data.value) {
+                    if (bp.CardType === 'cSupplier' && bp.Frozen !== 'tYES') {
+                        bpMap.set(bp.CardCode, bp);
+                    }
+                }
+            }
+            if (bpMap.size > 0) break;
+        }
+
+        const suppliers = Array.from(bpMap.values());
+        if (suppliers.length === 0) {
+            return fallbackADraft(payload, `No se encontró socio de negocio proveedor en SAP para NIT ${nit}`);
+        }
+        const selectedBp =
+            suppliers.find((s) => String(s.CardCode).toUpperCase().startsWith('PE')) ||
+            suppliers.find((s) => String(s.CardCode).toUpperCase().startsWith('PN')) ||
+            suppliers.find((s) => String(s.CardCode).toUpperCase().startsWith('AC')) ||
+            suppliers[0];
+
+        const cardCode = String(selectedBp.CardCode);
+
+        // 6.2 Verificar si la factura ya existe en SAP (CardCode + NumAtCard)
+        const safeRef = String(nroFactura || '').trim().replace(/'/g, "''");
+        if (safeRef) {
+            const dupFilter = encodeURIComponent(
+                `CardCode eq '${cardCode.replace(/'/g, "''")}' and NumAtCard eq '${safeRef}' and Cancelled eq 'tNO'`
+            );
+            const dupRes = await sapRequestWithRetry(
+                `${baseUrl}/PurchaseInvoices?$filter=${dupFilter}&$select=DocEntry,DocNum,TransNum&$top=1`,
+                { method: 'GET', headers: authHeaders }
+            );
+            const existing = dupRes.data?.value?.[0];
+            if (existing) {
+                console.log(`[AutoSAP-IMP] [${nroFactura}] Ya existe en SAP (DocEntry=${existing.DocEntry}, DocNum=${existing.DocNum}).`);
+                if (itemId && !isNaN(Number(itemId))) {
+                    await supabaseAdmin
+                        .from('Radicados_de_importacion')
+                        .update({
+                            Gestion_Contabilidad: 'Procesado',
+                            FechaProcesado: new Date().toISOString(),
+                            DigitadoPor: 'Contabilización Automática',
+                        })
+                        .eq('id', Number(itemId));
+                }
+                return {
+                    success: true,
+                    autoPosted: true,
+                    alreadyExists: true,
+                    invoiceId: existing.DocEntry,
+                    docNum: existing.DocNum,
+                    transNum: existing.TransNum,
+                    cardCode,
+                    wtCode: null,
+                };
+            }
+        }
+
+        // 6.3 Obtener / asegurar TRM exacta para la fecha de emisión
+        const trmRes = await obtenerYAsegurarTrmEnSap(baseUrl, authHeaders, monedaFinal, fechaEmision);
+        if (!trmRes.ok || !trmRes.rate) {
+            return fallbackADraft(payload, trmRes.error || `No se pudo obtener TRM para ${monedaFinal} (${fechaEmision})`);
+        }
+
+        // 6.4 Resolver cuenta y artículo (por defecto 14650505 / ZZCC01-0162-000-0000)
+        let targetAccount = '14650505';
+        if (Array.isArray(distribuciones) && distribuciones.length > 0) {
+            const firstCuenta = String(distribuciones[0]?.cuenta || '');
+            const accM = firstCuenta.match(/\b(\d{6,10})\b/);
+            if (accM) targetAccount = accM[1];
+        }
+        let targetItemCode = 'ZZCC01-0162-000-0000';
+        if (targetAccount !== '14650505') {
+            const itemRes = await sapRequestWithRetry(
+                `${baseUrl}/Items?$filter=${encodeURIComponent(`startswith(ItemCode,'ZZCC')`)}&$select=ItemCode,ItemName,ItemWarehouseInfoCollection&$top=200`,
+                { method: 'GET', headers: authHeaders }
+            );
+            const matchedItem = (itemRes.data?.value || []).find((it: any) =>
+                String(it.ItemName || '').includes(targetAccount)
+            );
+            if (matchedItem?.ItemCode) targetItemCode = matchedItem.ItemCode;
+        }
+
+        // 6.5 Construir POST /PurchaseInvoices con observaciones limpias y sin retenciones
+        const cleanComments = String(observations || '').trim().substring(0, 250);
+        const numericConsecutivo = Number(String(consecutivo || '').replace(/\D/g, ''));
+
+        const invoiceBody: any = {
+            DocType: 'dDocument_Items',
+            CardCode: cardCode,
+            NumAtCard: String(nroFactura || '').substring(0, 100),
+            DocDate: fechaEmision,
+            TaxDate: fechaEmision,
+            DocCurrency: monedaFinal,
+            ...(monedaFinal !== 'COP' ? { DocRate: trmRes.rate } : {}),
+            DiscountPercent: 0,
+            Comments: cleanComments,
+            U_HBT_Tipo_Operacion: '10',
+            U_HBT_FecEntEfec: fechaEmision,
+            U_HBT_DocNoTributar: '01-A',
+            DocumentLines: [
+                {
+                    ItemCode: targetItemCode,
+                    AccountCode: targetAccount,
+                    Quantity: 1,
+                    UnitPrice: montoRadicado,
+                    Currency: monedaFinal,
+                    TaxCode: 'IVADEX',
+                    WTLiable: 'tNO',
+                },
+            ],
+        };
+
+        if (numericConsecutivo > 0 && !isNaN(numericConsecutivo)) {
+            invoiceBody.Series = -1;
+            invoiceBody.HandWritten = 'tYES';
+            invoiceBody.DocNum = numericConsecutivo;
+        }
+
+        console.log(
+            `[AutoSAP-IMP] [${nroFactura}] Contabilizando importación (CardCode=${cardCode}, DocNum=${numericConsecutivo || 'auto'}, DocDate=${fechaEmision}, ${montoRadicado} ${monedaFinal}, TRM=${trmRes.rate}, Obs="${cleanComments}")...`
+        );
+
+        const postRes = await sapRequestWithRetry(`${baseUrl}/PurchaseInvoices`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify(invoiceBody),
+        });
+
+        if (postRes.status !== 201 && postRes.status !== 200) {
+            const sapErr = postRes.data?.error?.message?.value || JSON.stringify(postRes.data);
+            console.warn(`[AutoSAP-IMP] [${nroFactura}] SAP rechazó importación (${postRes.status}): ${sapErr}. Cayendo a preliminar.`);
+            await sapRequest(`${baseUrl}/Logout`, { method: 'POST', headers: { Cookie: cookieHeader } }).catch(() => {});
+            cookieHeader = '';
+            return fallbackADraft(payload, `SAP rechazó importación: ${sapErr}`);
+        }
+
+        const created = postRes.data;
+        console.log(`[AutoSAP-IMP] [${nroFactura}] ✅ Importación contabilizada en SAP: DocEntry=${created.DocEntry}, DocNum=${created.DocNum}, TransNum=${created.TransNum}`);
+
+        // Marcar Procesado inmediatamente en Supabase tras crear la factura en SAP
+        if (itemId && !isNaN(Number(itemId))) {
+            try {
+                await supabaseAdmin
+                    .from('Radicados_de_importacion')
+                    .update({
+                        Gestion_Contabilidad: 'Procesado',
+                        FechaProcesado: new Date().toISOString(),
+                        DigitadoPor: 'Contabilización Automática',
+                    })
+                    .eq('id', Number(itemId));
+            } catch (dbErr: any) {
+                console.warn(`[AutoSAP-IMP] No se pudo marcar Procesado en Supabase para ID ${itemId}:`, dbErr?.message || dbErr);
+            }
+        }
+
+        // Actualizar U_HBT_Tercero en el asiento contable
+        if (created?.TransNum) {
+            await actualizarCamposHbtEnAsiento(baseUrl, authHeaders, created, cardCode, new Map(), new Map());
+        }
+
+        return {
+            success: true,
+            autoPosted: true,
+            invoiceId: created.DocEntry,
+            docNum: created.DocNum,
+            transNum: created.TransNum,
+            cardCode,
+            wtCode: null,
         };
     } finally {
         if (cookieHeader) {
