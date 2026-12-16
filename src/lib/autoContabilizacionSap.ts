@@ -330,8 +330,18 @@ async function extraerDatosConGeminiVision(
         return null;
     }
 
-    const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const configuredModel = (process.env.GEMINI_MODEL || '').trim();
+    const candidateModels = Array.from(
+        new Set(
+            [
+                configuredModel,
+                'gemini-flash-lite-latest',
+                'gemini-3.5-flash-lite',
+                'gemini-3.1-flash-lite',
+                'gemini-flash-latest',
+            ].filter(Boolean)
+        )
+    );
 
     const prompt = [
         'Eres un extractor contable de facturas electrónicas colombianas.',
@@ -353,91 +363,100 @@ async function extraerDatosConGeminiVision(
         '- es_nota_credito: true únicamente si el documento es una Nota Crédito (título "Nota Crédito", "Nota de Crédito", prefijo NC/NCCP); false si es factura o documento equivalente.',
     ].join('\n');
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 25000);
-
-    try {
-        const res = await fetch(endpoint, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'x-goog-api-key': apiKey,
-            },
-            body: JSON.stringify({
-                contents: [
+    const requestBody = JSON.stringify({
+        contents: [
+            {
+                parts: [
                     {
-                        parts: [
-                            {
-                                inline_data: {
-                                    mime_type: mimeType,
-                                    data: fileBuffer.toString('base64'),
-                                },
-                            },
-                            { text: prompt },
-                        ],
+                        inline_data: {
+                            mime_type: mimeType,
+                            data: fileBuffer.toString('base64'),
+                        },
                     },
+                    { text: prompt },
                 ],
-                generationConfig: {
-                    responseMimeType: 'application/json',
-                    temperature: 0,
+            },
+        ],
+        generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0,
+        },
+    });
+
+    for (const model of candidateModels) {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 25000);
+
+        try {
+            const res = await fetch(endpoint, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-goog-api-key': apiKey,
                 },
-            }),
-            signal: controller.signal,
-        });
+                body: requestBody,
+                signal: controller.signal,
+            });
 
-        if (!res.ok) {
-            const errText = await res.text().catch(() => '');
-            console.warn(`[AutoSAP] Gemini Vision HTTP ${res.status} para ID ${itemId}: ${errText.slice(0, 300)}`);
-            return null;
+            if (!res.ok) {
+                const errText = await res.text().catch(() => '');
+                console.warn(`[AutoSAP] Gemini Vision (${model}) HTTP ${res.status} para ID ${itemId}: ${errText.slice(0, 220)}`);
+                if (res.status === 404 || res.status === 429 || res.status === 503 || res.status === 500) {
+                    continue;
+                }
+                return null;
+            }
+
+            const data = await res.json().catch(() => null);
+            const rawText: string =
+                data?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text || '').join('') || '';
+            if (!rawText.trim()) continue;
+
+            const cleanedJson = rawText
+                .trim()
+                .replace(/^```(?:json)?\s*/i, '')
+                .replace(/\s*```$/i, '')
+                .trim();
+            const parsed = JSON.parse(cleanedJson);
+            if (!parsed || typeof parsed !== 'object') continue;
+
+            const fecha = parsed.fecha_emision ? normalizarFechaExtraida(String(parsed.fecha_emision)) : null;
+            const parseNum = (v: any): number | null => {
+                if (v === null || v === undefined || v === '') return null;
+                if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return Math.round(v * 100) / 100;
+                const p = parseMontoColombiano(String(v));
+                return p !== null && p >= 0 ? p : null;
+            };
+            const iva = parseNum(parsed.iva);
+            const subtotal = parseNum(parsed.subtotal);
+            const total = parseNum(parsed.total);
+            const monedaRaw = typeof parsed.moneda === 'string' ? parsed.moneda.trim().toUpperCase() : '';
+            const moneda = /^[A-Z]{3}$/.test(monedaRaw) ? monedaRaw : 'COP';
+            const esNotaCredito = parsed.es_nota_credito === true;
+
+            if (!fecha && iva === null && !esNotaCredito) return null;
+
+            console.log(
+                `[AutoSAP] 🤖 Fallback Gemini Vision (${model}, ID ${itemId}): fecha=${fecha}, iva=${iva}, subtotal=${subtotal}, total=${total}, moneda=${moneda}, nc=${esNotaCredito}`
+            );
+            return {
+                fecha_emision: fecha,
+                iva,
+                subtotal,
+                total_xml: total,
+                moneda,
+                es_nota_credito: esNotaCredito,
+                fuente_ocr: 'gemini_vision',
+            };
+        } catch (e: any) {
+            console.warn(`[AutoSAP] Error en Gemini Vision (${model}) para ID ${itemId}:`, e?.message || e);
+        } finally {
+            clearTimeout(timeout);
         }
-
-        const data = await res.json().catch(() => null);
-        const rawText: string =
-            data?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text || '').join('') || '';
-        if (!rawText.trim()) return null;
-
-        const cleanedJson = rawText
-            .trim()
-            .replace(/^```(?:json)?\s*/i, '')
-            .replace(/\s*```$/i, '')
-            .trim();
-        const parsed = JSON.parse(cleanedJson);
-        if (!parsed || typeof parsed !== 'object') return null;
-
-        const fecha = parsed.fecha_emision ? normalizarFechaExtraida(String(parsed.fecha_emision)) : null;
-        const parseNum = (v: any): number | null => {
-            if (v === null || v === undefined || v === '') return null;
-            if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return Math.round(v * 100) / 100;
-            const p = parseMontoColombiano(String(v));
-            return p !== null && p >= 0 ? p : null;
-        };
-        const iva = parseNum(parsed.iva);
-        const subtotal = parseNum(parsed.subtotal);
-        const total = parseNum(parsed.total);
-        const monedaRaw = typeof parsed.moneda === 'string' ? parsed.moneda.trim().toUpperCase() : '';
-        const moneda = /^[A-Z]{3}$/.test(monedaRaw) ? monedaRaw : 'COP';
-        const esNotaCredito = parsed.es_nota_credito === true;
-
-        if (!fecha && iva === null && !esNotaCredito) return null;
-
-        console.log(
-            `[AutoSAP] 🤖 Fallback Gemini Vision (${model}, ID ${itemId}): fecha=${fecha}, iva=${iva}, subtotal=${subtotal}, total=${total}, moneda=${moneda}, nc=${esNotaCredito}`
-        );
-        return {
-            fecha_emision: fecha,
-            iva,
-            subtotal,
-            total_xml: total,
-            moneda,
-            es_nota_credito: esNotaCredito,
-            fuente_ocr: 'gemini_vision',
-        };
-    } catch (e: any) {
-        console.warn(`[AutoSAP] Error en Gemini Vision para ID ${itemId}:`, e?.message || e);
-        return null;
-    } finally {
-        clearTimeout(timeout);
     }
+
+    return null;
 }
 
 /**
