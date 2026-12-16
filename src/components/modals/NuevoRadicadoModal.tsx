@@ -32,6 +32,7 @@ export function NuevoRadicadoModal({ isOpen, onClose, onSuccess }: NuevoRadicado
         Proveedor: "",
         Nro_Factura: "",
         Monto: "",
+        Moneda: "USD",
         Responsable_de_Autorizar: "",
         Observaciones: "",
     });
@@ -43,6 +44,7 @@ export function NuevoRadicadoModal({ isOpen, onClose, onSuccess }: NuevoRadicado
                 Proveedor: "",
                 Nro_Factura: "",
                 Monto: "",
+                Moneda: "USD",
                 Responsable_de_Autorizar: "",
                 Observaciones: "",
             });
@@ -205,24 +207,38 @@ export function NuevoRadicadoModal({ isOpen, onClose, onSuccess }: NuevoRadicado
                 attachments = true;
             }
 
-            const { data: insertedData, error } = await supabase
+            const insertPayload: Record<string, any> = {
+                Nit: formData.Nit,
+                Proveedor: formData.Proveedor,
+                Nro_Factura: formData.Nro_Factura,
+                Monto: Number(formData.Monto) || 0,
+                moneda: formData.Moneda || "USD",
+                Responsable_de_Autorizar: formData.Responsable_de_Autorizar,
+                Consecutivo: nextConsecutivo,
+                Observaciones: formData.Observaciones,
+                Attachments: attachments,
+                adjuntos_url: adjuntos_url,
+                Aprobacion_Doliente: "Aprobado",
+                FechaAprobacion: new Date().toISOString(),
+                centro_costos: "N/A - 14650505 IMPORTACIONES GRAVADAS",
+                Gestion_Contabilidad: "Por Procesar"
+            };
+
+            let { data: insertedData, error } = await supabase
                 .from("Radicados_de_importacion")
-                .insert([{
-                    Nit: formData.Nit,
-                    Proveedor: formData.Proveedor,
-                    Nro_Factura: formData.Nro_Factura,
-                    Monto: Number(formData.Monto) || 0,
-                    Responsable_de_Autorizar: formData.Responsable_de_Autorizar,
-                    Consecutivo: nextConsecutivo,
-                    Observaciones: formData.Observaciones,
-                    Attachments: attachments,
-                    adjuntos_url: adjuntos_url,
-                    Aprobacion_Doliente: "Aprobado",
-                    FechaAprobacion: new Date().toISOString(),
-                    centro_costos: "N/A - 14650505 IMPORTACIONES GRAVADAS",
-                    Gestion_Contabilidad: "Por Procesar"
-                }])
+                .insert([insertPayload])
                 .select();
+
+            // Fallback seguro si la columna 'moneda' aún no ha sido creada en Supabase
+            if (error && String(error.message || "").toLowerCase().includes("moneda")) {
+                const { moneda: _omit, ...fallbackPayload } = insertPayload;
+                const retry = await supabase
+                    .from("Radicados_de_importacion")
+                    .insert([fallbackPayload])
+                    .select();
+                insertedData = retry.data;
+                error = retry.error;
+            }
 
             if (error) throw error;
             
@@ -335,7 +351,7 @@ export function NuevoRadicadoModal({ isOpen, onClose, onSuccess }: NuevoRadicado
                                 />
                             </div>
 
-                            <div className="grid grid-cols-2 gap-4">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                                 <div className="space-y-1.5">
                                     <label className="text-sm font-semibold text-gray-700">Nro. Factura</label>
                                     <input
@@ -354,16 +370,28 @@ export function NuevoRadicadoModal({ isOpen, onClose, onSuccess }: NuevoRadicado
                                     {invoiceError && <p className="text-xs text-red-500 mt-1">{invoiceError}</p>}
                                 </div>
                                 <div className="space-y-1.5">
+                                    <label className="text-sm font-semibold text-gray-700">Moneda</label>
+                                    <select
+                                        value={formData.Moneda}
+                                        onChange={(e) => setFormData({ ...formData, Moneda: e.target.value })}
+                                        className="w-full h-11 px-3 rounded-xl border border-gray-200 bg-white focus:border-[#254153] focus:ring-1 focus:ring-[#254153] outline-none transition-all text-sm font-semibold text-gray-700"
+                                    >
+                                        <option value="USD">USD (Dólares)</option>
+                                        <option value="EUR">EUR (Euros)</option>
+                                        <option value="COP">COP (Pesos)</option>
+                                    </select>
+                                </div>
+                                <div className="space-y-1.5">
                                     <label className="text-sm font-semibold text-gray-700">Valor Total</label>
                                     <div className="relative">
-                                        <span className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-500 font-bold text-xs">USD</span>
+                                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 font-bold text-xs">{formData.Moneda}</span>
                                         <input
                                             type="number"
                                             step="0.01"
                                             required
                                             value={formData.Monto}
                                             onChange={(e) => setFormData({ ...formData, Monto: e.target.value })}
-                                            className="w-full h-11 pl-12 pr-4 rounded-xl border border-gray-200 focus:border-[#254153] focus:ring-1 focus:ring-[#254153] outline-none transition-all text-sm font-mono"
+                                            className="w-full h-11 pl-12 pr-3 rounded-xl border border-gray-200 focus:border-[#254153] focus:ring-1 focus:ring-[#254153] outline-none transition-all text-sm font-mono"
                                             placeholder="0.00"
                                         />
                                     </div>

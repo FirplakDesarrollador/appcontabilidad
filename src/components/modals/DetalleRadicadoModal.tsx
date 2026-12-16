@@ -59,12 +59,15 @@ export function DetalleRadicadoModal({ isOpen, onClose, data, onSuccess }: Detal
 
     if (!data) return null;
 
+    const docCurrency = String(data.moneda || 'USD').trim().toUpperCase();
     const formatCurrency = (value: any) => {
-        if (!value) return "USD $0";
-        return new Intl.NumberFormat('en-US', {
+        const cur = ['USD', 'EUR', 'COP'].includes(docCurrency) ? docCurrency : 'USD';
+        if (!value) return `${cur} $0`;
+        const locale = cur === 'COP' ? 'es-CO' : 'en-US';
+        return new Intl.NumberFormat(locale, {
             style: 'currency',
-            currency: 'USD',
-            minimumFractionDigits: 2
+            currency: cur,
+            minimumFractionDigits: cur === 'COP' ? 0 : 2
         }).format(Number(value));
     };
 

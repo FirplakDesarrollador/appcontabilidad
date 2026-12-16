@@ -143,7 +143,7 @@ export default function RadicadosImportacionPage() {
     };
 
     const handleManualSapSync = async (radicado: any) => {
-        if (!confirm(`¿Estás seguro de crear un documento preliminar en SAP para la factura ${radicado.Nro_Factura}?`)) return;
+        if (!confirm(`¿Estás seguro de enviar a SAP la factura de importación ${radicado.Nro_Factura}?`)) return;
         
         setSyncingId(radicado.id);
         try {
@@ -159,9 +159,15 @@ export default function RadicadosImportacionPage() {
             const data = await res.json();
             
             if (res.ok) {
-                alert(`✅ Preliminar SAP creado exitosamente\nDocEntry: ${data.sap.draftId}`);
+                if (data.sap?.autoPosted) {
+                    alert(`✅ Factura de importación contabilizada automáticamente en SAP\nDocNum: ${data.sap.docNum || 'N/A'}\nDocEntry: ${data.sap.invoiceId || 'N/A'}`);
+                    fetchData();
+                } else {
+                    const reason = data.sap?.fallbackReason ? `\nMotivo: ${data.sap.fallbackReason}` : '';
+                    alert(`✅ Preliminar SAP creado exitosamente\nDocEntry: ${data.sap?.draftId || 'N/A'}${reason}`);
+                }
             } else {
-                alert(`❌ Error al crear preliminar SAP: ${data.error}`);
+                alert(`❌ Error al enviar a SAP: ${data.error}`);
             }
         } catch (error) {
             console.error("Error manual SAP sync:", error);
@@ -195,7 +201,7 @@ export default function RadicadosImportacionPage() {
                         onClick={() => handleManualSapSync(params.data)}
                         disabled={syncingId === params.data.id || role === 'viewer'}
                         className="h-8 w-8 p-0 text-gray-400 border border-gray-100 hover:bg-emerald-50 hover:text-emerald-600 hover:border-emerald-200 bg-white rounded-lg transition-all shadow-sm flex items-center justify-center disabled:opacity-50"
-                        title={role === 'viewer' ? "No tienes permisos" : "Crear preliminar en SAP"}
+                        title={role === 'viewer' ? "No tienes permisos" : "Enviar a SAP"}
                     >
                         {syncingId === params.data.id ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />

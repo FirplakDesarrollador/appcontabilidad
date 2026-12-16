@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { getSharePointInvoiceById, getSharePointItemById } from '@/lib/sharepoint';
 import { createSapDraft } from '@/lib/sap';
-import { procesarContabilizacionOSapDraft, procesarDocumentoSoporteOSapDraft } from '@/lib/autoContabilizacionSap';
+import { procesarContabilizacionOSapDraft, procesarDocumentoSoporteOSapDraft, procesarRadicadoImportacionOSapDraft } from '@/lib/autoContabilizacionSap';
 import { normalizarEntradasMercancia } from '@/lib/cuentaPuente';
 
 export const dynamic = 'force-dynamic';
@@ -82,6 +82,7 @@ export async function POST(req: NextRequest) {
                     Observaciones: supaDoc.Observaciones || 'Sincronización manual desde portal de aprobación',
                     centro_costos: supaDoc.centro_costos || passedCC || "[]",
                     "Valor total": String(supaDoc.Monto || 0),
+                    moneda: supaDoc.moneda || "USD",
                     tiene_anticipo: false,
                     Consecutivo: supaDoc.Consecutivo || String(invoiceId)
                 };
@@ -370,6 +371,30 @@ export async function POST(req: NextRequest) {
                     success: true,
                     message: sapResult.autoPosted
                         ? `Documento Soporte contabilizado en SAP (DSE ${sapResult.docNum}). Pendiente de transmitir a la DIAN en el monitor de SAP.`
+                        : 'Documento preliminar creado exitosamente en SAP',
+                    sap: sapResult,
+                });
+            }
+
+            if (source === 'Radicados_de_importacion') {
+                sapResult = await procesarRadicadoImportacionOSapDraft({
+                    nit: invoice.Nit!,
+                    total: invoice["Valor total"]!,
+                    distribuciones: distribuciones,
+                    anticipo: invoice.tiene_anticipo ? 't' : 'f',
+                    observations: invoice.Observaciones || '',
+                    nroFactura: invoice.Nro_Factura!,
+                    docTypeDesc: 'RADICADO IMPORTACION',
+                    itemId: String(invoiceId),
+                    consecutivo: consecutivoReal,
+                    proveedorName: proveedorReal,
+                    docCurrency: invoice.moneda || 'USD',
+                });
+
+                return NextResponse.json({
+                    success: true,
+                    message: sapResult.autoPosted
+                        ? `Factura de importación contabilizada automáticamente en SAP (DocNum ${sapResult.docNum})`
                         : 'Documento preliminar creado exitosamente en SAP',
                     sap: sapResult,
                 });

@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabaseClient';
+import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { procesarRadicadoImportacionOSapDraft } from '@/lib/autoContabilizacionSap';
 
 export async function POST(req: NextRequest) {
     try {
@@ -64,7 +66,41 @@ export async function POST(req: NextRequest) {
             throw updateError;
         }
 
-        return NextResponse.json({ success: true });
+        // Si fue aprobado, disparar contabilización automática en SAP (con fallback a preliminar)
+        let sapResult: any = null;
+        if (action === 'Aprobado') {
+            try {
+                const { data: rad } = await supabaseAdmin
+                    .from('Radicados_de_importacion')
+                    .select('*')
+                    .eq('id', Number(itemId))
+                    .maybeSingle();
+
+                if (rad) {
+                    const parsedDist = Array.isArray(distribuciones) && distribuciones.length > 0
+                        ? distribuciones
+                        : [{ cuenta: String(rad.centro_costos || '14650505'), valor: String(rad.Monto || 0) }];
+
+                    sapResult = await procesarRadicadoImportacionOSapDraft({
+                        nit: String(rad.Nit || '').replace(/[.\s]/g, '').trim(),
+                        total: String(rad.Monto || 0),
+                        distribuciones: parsedDist,
+                        anticipo: 'f',
+                        observations: String(rad.Observaciones || '').trim(),
+                        nroFactura: String(rad.Nro_Factura || 'S/N'),
+                        docTypeDesc: 'RADICADO IMPORTACION',
+                        itemId: String(rad.id),
+                        consecutivo: String(rad.Consecutivo || rad.id),
+                        proveedorName: String(rad.Proveedor || ''),
+                        docCurrency: String(rad.moneda || 'USD'),
+                    });
+                }
+            } catch (sapErr: any) {
+                console.error('[accion-radicado] Error disparando contabilización automática SAP:', sapErr?.message || sapErr);
+            }
+        }
+
+        return NextResponse.json({ success: true, sap: sapResult });
 
     } catch (error: any) {
         console.error('Error in accion-radicado:', error);
