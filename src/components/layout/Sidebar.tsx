@@ -3,7 +3,7 @@
 import { usePathname, useRouter } from "next/navigation";
 import { useSidebar } from "@/context/SidebarContext";
 import { useAuth } from "@/context/AuthContext";
-import { PieChart, FileCheck, FileText, LogOut, RefreshCw, BarChart3, ChevronLeft, X, Ship, Users, UserCheck } from "lucide-react";
+import { PieChart, FileCheck, FileText, LogOut, RefreshCw, ChevronLeft, X, Ship, Users, UserCheck } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { supabase } from "@/lib/supabaseClient";
 import Link from "next/link";
@@ -34,7 +34,6 @@ export function Sidebar() {
         { name: "Responsables por Proveedor", icon: UserCheck, path: "/proveedores-responsables" },
         { name: "Cargue de TRM en SAP", icon: RefreshCw, path: "/cargue-trm" },
         { name: "Revisión de factura DIAN", icon: FileCheck, path: "/revision-factura-dian" },
-        { name: "Informe junta", icon: BarChart3, path: "/informe-junta" },
     ];
 
     if (role === "admin") {
