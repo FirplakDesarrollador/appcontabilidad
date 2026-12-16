@@ -22,6 +22,8 @@ export interface DatosXmlFactura {
     total_xml?: number | null;
     moneda?: string | null;
     orden_compra?: string | null;
+    es_nota_credito?: boolean;
+    fuente_ocr?: string;
 }
 
 export interface AutoSapPayload extends SapDraftPayload {
@@ -286,9 +288,162 @@ function normalizarFechaExtraida(raw: string): string | null {
     return null;
 }
 
+function detectarMimeTypeArchivo(buf: Buffer, rawUrl: string): string {
+    if (buf.length >= 4 && buf.subarray(0, 4).toString('ascii') === '%PDF') {
+        return 'application/pdf';
+    }
+    if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+        return 'image/png';
+    }
+    if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+        return 'image/jpeg';
+    }
+    if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+        return 'image/webp';
+    }
+    const lowerUrl = rawUrl.toLowerCase();
+    if (lowerUrl.includes('.png')) return 'image/png';
+    if (lowerUrl.includes('.jpg') || lowerUrl.includes('.jpeg')) return 'image/jpeg';
+    if (lowerUrl.includes('.webp')) return 'image/webp';
+    return 'application/pdf';
+}
+
 /**
- * Plan B: si una factura no tiene XML en Facture, lee el PDF adjunto de Registro_Facturas
- * para extraer la fecha de emisión y el IVA. Si el PDF es escaneado o ambiguo, devuelve null.
+ * Plan C (OCR / Visión con IA): cuando una factura no tiene XML y el PDF es escaneado/imagen
+ * (o no se pudo leer fecha/IVA con PdfReader), envía el archivo directamente a Gemini Flash
+ * para extraer JSON estructurado. Solo se ejecuta si GEMINI_API_KEY está configurada.
+ */
+async function extraerDatosConGeminiVision(
+    fileBuffer: Buffer,
+    mimeType: string,
+    itemId?: string | number
+): Promise<DatosXmlFactura | null> {
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+        console.log(`[AutoSAP] Gemini Vision omitido para ID ${itemId}: falta GEMINI_API_KEY`);
+        return null;
+    }
+
+    // Evitar enviar archivos excesivamente grandes inline (>15MB)
+    if (fileBuffer.byteLength > 15 * 1024 * 1024) {
+        console.warn(`[AutoSAP] Archivo demasiado grande para Gemini Vision (${fileBuffer.byteLength} bytes, ID ${itemId})`);
+        return null;
+    }
+
+    const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
+    const prompt = [
+        'Eres un extractor contable de facturas electrónicas colombianas.',
+        'Analiza el documento adjunto (PDF o imagen) y responde ÚNICAMENTE con un objeto JSON válido con estas claves exactas:',
+        '{',
+        '  "fecha_emision": "YYYY-MM-DD" o null,',
+        '  "iva": numero o null,',
+        '  "subtotal": numero o null,',
+        '  "total": numero o null,',
+        '  "moneda": "COP" | "USD" | codigo ISO 3 letras,',
+        '  "es_nota_credito": true o false',
+        '}',
+        'Reglas estrictas:',
+        '- fecha_emision: fecha de emisión/expedición/generación de la factura (NUNCA fecha de vencimiento ni fecha de resolución DIAN). Formato exacto YYYY-MM-DD.',
+        '- iva: valor total del impuesto IVA cobrado en el documento como número sin símbolos ni separadores de miles (ej. 190000 o 190000.5). NO incluyas ReteIVA ni retenciones. Si el documento dice "No responsable de IVA", "Excluido de IVA", "IVA 0%", o claramente no cobra IVA (subtotal = total), devuelve 0.',
+        '- subtotal: valor antes de impuestos/IVA (sin separadores de miles), o null si no es claro.',
+        '- total: valor total a pagar del documento (sin separadores de miles), o null si no es claro.',
+        '- moneda: "COP" si es en pesos colombianos, "USD" si es en dólares, u otro código ISO.',
+        '- es_nota_credito: true únicamente si el documento es una Nota Crédito (título "Nota Crédito", "Nota de Crédito", prefijo NC/NCCP); false si es factura o documento equivalente.',
+    ].join('\n');
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 25000);
+
+    try {
+        const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': apiKey,
+            },
+            body: JSON.stringify({
+                contents: [
+                    {
+                        parts: [
+                            {
+                                inline_data: {
+                                    mime_type: mimeType,
+                                    data: fileBuffer.toString('base64'),
+                                },
+                            },
+                            { text: prompt },
+                        ],
+                    },
+                ],
+                generationConfig: {
+                    responseMimeType: 'application/json',
+                    temperature: 0,
+                },
+            }),
+            signal: controller.signal,
+        });
+
+        if (!res.ok) {
+            const errText = await res.text().catch(() => '');
+            console.warn(`[AutoSAP] Gemini Vision HTTP ${res.status} para ID ${itemId}: ${errText.slice(0, 300)}`);
+            return null;
+        }
+
+        const data = await res.json().catch(() => null);
+        const rawText: string =
+            data?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text || '').join('') || '';
+        if (!rawText.trim()) return null;
+
+        const cleanedJson = rawText
+            .trim()
+            .replace(/^```(?:json)?\s*/i, '')
+            .replace(/\s*```$/i, '')
+            .trim();
+        const parsed = JSON.parse(cleanedJson);
+        if (!parsed || typeof parsed !== 'object') return null;
+
+        const fecha = parsed.fecha_emision ? normalizarFechaExtraida(String(parsed.fecha_emision)) : null;
+        const parseNum = (v: any): number | null => {
+            if (v === null || v === undefined || v === '') return null;
+            if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return Math.round(v * 100) / 100;
+            const p = parseMontoColombiano(String(v));
+            return p !== null && p >= 0 ? p : null;
+        };
+        const iva = parseNum(parsed.iva);
+        const subtotal = parseNum(parsed.subtotal);
+        const total = parseNum(parsed.total);
+        const monedaRaw = typeof parsed.moneda === 'string' ? parsed.moneda.trim().toUpperCase() : '';
+        const moneda = /^[A-Z]{3}$/.test(monedaRaw) ? monedaRaw : 'COP';
+        const esNotaCredito = parsed.es_nota_credito === true;
+
+        if (!fecha && iva === null && !esNotaCredito) return null;
+
+        console.log(
+            `[AutoSAP] 🤖 Fallback Gemini Vision (${model}, ID ${itemId}): fecha=${fecha}, iva=${iva}, subtotal=${subtotal}, total=${total}, moneda=${moneda}, nc=${esNotaCredito}`
+        );
+        return {
+            fecha_emision: fecha,
+            iva,
+            subtotal,
+            total_xml: total,
+            moneda,
+            es_nota_credito: esNotaCredito,
+            fuente_ocr: 'gemini_vision',
+        };
+    } catch (e: any) {
+        console.warn(`[AutoSAP] Error en Gemini Vision para ID ${itemId}:`, e?.message || e);
+        return null;
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
+/**
+ * Plan B + C: si una factura no tiene XML en Facture, lee el PDF/imagen adjunto de Registro_Facturas
+ * primero con PdfReader (texto nativo) y, si falta fecha o IVA (ej. PDF escaneado/imagen),
+ * recurre a Gemini Vision (si GEMINI_API_KEY está configurada).
  */
 async function extraerDatosDePdfFallback(itemId?: string | number): Promise<DatosXmlFactura | null> {
     if (!itemId || isNaN(Number(itemId))) return null;
@@ -316,107 +471,125 @@ async function extraerDatosDePdfFallback(itemId?: string | number): Promise<Dato
         }
         if (!pdfBuffer) return null;
 
-        // Extraer líneas ordenadas por página, Y y X usando PdfReader (respetando PDFs con 1 glifo por token)
-        const lines: string[] = await new Promise((resolve) => {
-            const pages: Array<Map<number, Array<{ x: number; w: number; text: string }>>> = [];
-            let currentPage = new Map<number, Array<{ x: number; w: number; text: string }>>();
+        const mimeType = detectarMimeTypeArchivo(pdfBuffer, rawUrl);
+        let fechaEmision: string | null = null;
+        let ivaExtraido: number | null = null;
 
-            new PdfReader().parseBuffer(pdfBuffer!, (err: any, item: any) => {
-                if (err) {
-                    resolve([]);
-                    return;
-                }
-                if (!item) {
-                    if (currentPage.size > 0) pages.push(currentPage);
-                    const allLines: string[] = [];
-                    for (const pageMap of pages) {
-                        const ys = Array.from(pageMap.keys()).sort((a, b) => a - b);
-                        for (const y of ys) {
-                            const rowItems = pageMap.get(y)!.sort((a, b) => a.x - b.x);
-                            let lineText = '';
-                            for (let idx = 0; idx < rowItems.length; idx++) {
-                                const cur = rowItems[idx];
-                                if (idx === 0) {
-                                    lineText = cur.text;
-                                } else {
-                                    const prev = rowItems[idx - 1];
-                                    const gap = cur.x - (prev.x + (prev.w || 0));
-                                    const isSingleCharRun = prev.text.length <= 2 && cur.text.length <= 2;
-                                    const needSpace = isSingleCharRun ? gap > 0.45 : gap > 0.12;
-                                    lineText += (needSpace ? ' ' : '') + cur.text;
+        if (mimeType === 'application/pdf') {
+            // Extraer líneas ordenadas por página, Y y X usando PdfReader (respetando PDFs con 1 glifo por token)
+            const lines: string[] = await new Promise((resolve) => {
+                const pages: Array<Map<number, Array<{ x: number; w: number; text: string }>>> = [];
+                let currentPage = new Map<number, Array<{ x: number; w: number; text: string }>>();
+
+                new PdfReader().parseBuffer(pdfBuffer!, (err: any, item: any) => {
+                    if (err) {
+                        resolve([]);
+                        return;
+                    }
+                    if (!item) {
+                        if (currentPage.size > 0) pages.push(currentPage);
+                        const allLines: string[] = [];
+                        for (const pageMap of pages) {
+                            const ys = Array.from(pageMap.keys()).sort((a, b) => a - b);
+                            for (const y of ys) {
+                                const rowItems = pageMap.get(y)!.sort((a, b) => a.x - b.x);
+                                let lineText = '';
+                                for (let idx = 0; idx < rowItems.length; idx++) {
+                                    const cur = rowItems[idx];
+                                    if (idx === 0) {
+                                        lineText = cur.text;
+                                    } else {
+                                        const prev = rowItems[idx - 1];
+                                        const gap = cur.x - (prev.x + (prev.w || 0));
+                                        const isSingleCharRun = prev.text.length <= 2 && cur.text.length <= 2;
+                                        const needSpace = isSingleCharRun ? gap > 0.45 : gap > 0.12;
+                                        lineText += (needSpace ? ' ' : '') + cur.text;
+                                    }
                                 }
+                                const cleanedLine = lineText.replace(/\s+/g, ' ').trim();
+                                if (cleanedLine) allLines.push(cleanedLine);
                             }
-                            const cleanedLine = lineText.replace(/\s+/g, ' ').trim();
-                            if (cleanedLine) allLines.push(cleanedLine);
+                        }
+                        resolve(allLines);
+                        return;
+                    }
+                    if (item.page) {
+                        if (currentPage.size > 0) pages.push(currentPage);
+                        currentPage = new Map();
+                    } else if (item.text) {
+                        const yKey = Math.round(item.y * 2) / 2;
+                        const arr = currentPage.get(yKey) || [];
+                        arr.push({ x: item.x, w: Number(item.w) || 0, text: item.text });
+                        currentPage.set(yKey, arr);
+                    }
+                });
+            });
+
+            if (lines.length > 0) {
+                // 1. Buscar fecha de emisión (etiqueta explícita en la misma línea o la siguiente)
+                const fechaLabelRe = /(?:fecha\s*(?:de\s*)?(?:emisi[oó]n|generaci[oó]n|expedici[oó]n|factura|documento|elaboraci[oó]n)|(?:generaci[oó]n|expedici[oó]n|emisi[oó]n))/i;
+                for (let i = 0; i < lines.length; i++) {
+                    const line = lines[i];
+                    if (fechaLabelRe.test(line) && !/vencimiento|resoluci[oó]n|autorizaci[oó]n|vigencia/i.test(line)) {
+                        const matchIdx = line.search(fechaLabelRe);
+                        const tail = line.slice(matchIdx);
+                        fechaEmision = normalizarFechaExtraida(tail);
+                        if (!fechaEmision && i + 1 < lines.length && !/vencimiento/i.test(lines[i + 1])) {
+                            fechaEmision = normalizarFechaExtraida(lines[i + 1]);
+                        }
+                        if (fechaEmision) break;
+                    }
+                }
+
+                // 2. Buscar valor de IVA (evitando ReteIVA / IVA retenido)
+                let isNoResponsableIva = false;
+                const ivaLabelRe = /(?:^|\s)(?:total\s*)?i\.?v\.?a\.?(?:\s*\(?\s*\d{1,2}(?:[.,]\d+)?\s*%?\s*\)?)?\s*[:$]?\s*([\d.,]+)/i;
+                for (let i = lines.length - 1; i >= 0; i--) {
+                    const line = lines[i];
+                    if (/no\s*responsable\s*de\s*iva/i.test(line)) {
+                        isNoResponsableIva = true;
+                        continue;
+                    }
+                    if (/rete\s*iva|iva\s*retenido|retenci[oó]n\s*(?:de\s*)?iva|responsable\s*de\s*iva/i.test(line)) {
+                        continue;
+                    }
+                    const m = line.match(ivaLabelRe);
+                    if (m?.[1]) {
+                        const parsed = parseMontoColombiano(m[1]);
+                        if (parsed !== null && parsed >= 0) {
+                            ivaExtraido = parsed;
+                            break;
                         }
                     }
-                    resolve(allLines);
-                    return;
                 }
-                if (item.page) {
-                    if (currentPage.size > 0) pages.push(currentPage);
-                    currentPage = new Map();
-                } else if (item.text) {
-                    const yKey = Math.round(item.y * 2) / 2;
-                    const arr = currentPage.get(yKey) || [];
-                    arr.push({ x: item.x, w: Number(item.w) || 0, text: item.text });
-                    currentPage.set(yKey, arr);
-                }
-            });
-        });
-
-        if (lines.length === 0) return null;
-
-        // 1. Buscar fecha de emisión (etiqueta explícita en la misma línea o la siguiente)
-        let fechaEmision: string | null = null;
-        const fechaLabelRe = /(?:fecha\s*(?:de\s*)?(?:emisi[oó]n|generaci[oó]n|expedici[oó]n|factura|documento|elaboraci[oó]n)|(?:generaci[oó]n|expedici[oó]n|emisi[oó]n))/i;
-        for (let i = 0; i < lines.length; i++) {
-            const line = lines[i];
-            if (fechaLabelRe.test(line) && !/vencimiento|resoluci[oó]n|autorizaci[oó]n|vigencia/i.test(line)) {
-                const matchIdx = line.search(fechaLabelRe);
-                const tail = line.slice(matchIdx);
-                fechaEmision = normalizarFechaExtraida(tail);
-                if (!fechaEmision && i + 1 < lines.length && !/vencimiento/i.test(lines[i + 1])) {
-                    fechaEmision = normalizarFechaExtraida(lines[i + 1]);
-                }
-                if (fechaEmision) break;
-            }
-        }
-
-        // 2. Buscar valor de IVA (evitando ReteIVA / IVA retenido)
-        let ivaExtraido: number | null = null;
-        let isNoResponsableIva = false;
-        const ivaLabelRe = /(?:^|\s)(?:total\s*)?i\.?v\.?a\.?(?:\s*\(?\s*\d{1,2}(?:[.,]\d+)?\s*%?\s*\)?)?\s*[:$]?\s*([\d.,]+)/i;
-        for (let i = lines.length - 1; i >= 0; i--) {
-            const line = lines[i];
-            if (/no\s*responsable\s*de\s*iva/i.test(line)) {
-                isNoResponsableIva = true;
-                continue;
-            }
-            if (/rete\s*iva|iva\s*retenido|retenci[oó]n\s*(?:de\s*)?iva|responsable\s*de\s*iva/i.test(line)) {
-                continue;
-            }
-            const m = line.match(ivaLabelRe);
-            if (m?.[1]) {
-                const parsed = parseMontoColombiano(m[1]);
-                if (parsed !== null && parsed >= 0) {
-                    ivaExtraido = parsed;
-                    break;
+                if (ivaExtraido === null && isNoResponsableIva) {
+                    ivaExtraido = 0;
                 }
             }
         }
-        if (ivaExtraido === null && isNoResponsableIva) {
-            ivaExtraido = 0;
+
+        // Plan C: si PdfReader no obtuvo fecha o IVA (o el archivo es imagen/PDF escaneado), usar Gemini Vision
+        let geminiMeta: DatosXmlFactura | null = null;
+        if (!fechaEmision || ivaExtraido === null) {
+            geminiMeta = await extraerDatosConGeminiVision(pdfBuffer, mimeType, itemId);
         }
 
-        if (!fechaEmision && ivaExtraido === null) return null;
+        const finalFecha = fechaEmision || geminiMeta?.fecha_emision || null;
+        const finalIva = ivaExtraido !== null ? ivaExtraido : (geminiMeta?.iva ?? null);
+        const finalEsNc = geminiMeta?.es_nota_credito === true;
+
+        if (!finalFecha && finalIva === null && !finalEsNc) return null;
 
         const pdfMeta: DatosXmlFactura = {
-            fecha_emision: fechaEmision,
-            iva: ivaExtraido,
-            moneda: 'COP',
+            fecha_emision: finalFecha,
+            iva: finalIva,
+            subtotal: geminiMeta?.subtotal ?? null,
+            total_xml: geminiMeta?.total_xml ?? null,
+            moneda: geminiMeta?.moneda || 'COP',
+            es_nota_credito: finalEsNc || undefined,
+            fuente_ocr: geminiMeta ? 'gemini_vision' : 'pdf_texto',
         };
-        console.log(`[AutoSAP] 📄 Fallback PDF (ID ${itemId}): fecha_emision=${fechaEmision}, iva=${ivaExtraido}`);
+        console.log(`[AutoSAP] 📄 Fallback PDF (${pdfMeta.fuente_ocr}, ID ${itemId}): fecha_emision=${finalFecha}, iva=${finalIva}, nc=${finalEsNc}`);
         return pdfMeta;
     } catch (e: any) {
         console.warn(`[AutoSAP] Error en fallback PDF para ID ${itemId}:`, e?.message || e);
@@ -643,7 +816,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
     } = payload;
 
     // 1. Excluir Notas Crédito
-    if (/^NC(?:-|\d|\s)/i.test(String(nroFactura || '').trim())) {
+    if (/^NC(?:CP|[-\d\s])/i.test(String(nroFactura || '').trim())) {
         return fallbackADraft(payload, 'Nota Crédito siempre va a preliminar');
     }
 
@@ -689,7 +862,11 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 ...(xmlMeta || {}),
                 fecha_emision: xmlMeta?.fecha_emision || pdfMeta.fecha_emision || null,
                 iva: (xmlMeta?.iva !== null && xmlMeta?.iva !== undefined) ? xmlMeta.iva : (pdfMeta.iva ?? null),
+                subtotal: xmlMeta?.subtotal ?? pdfMeta.subtotal ?? null,
+                total_xml: xmlMeta?.total_xml ?? pdfMeta.total_xml ?? null,
                 moneda: xmlMeta?.moneda || pdfMeta.moneda || 'COP',
+                ...(pdfMeta.es_nota_credito ? { es_nota_credito: true } : {}),
+                ...(pdfMeta.fuente_ocr ? { fuente_ocr: pdfMeta.fuente_ocr } : {}),
             };
             if (itemId && !isNaN(Number(itemId))) {
                 try {
@@ -697,6 +874,10 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 } catch {}
             }
         }
+    }
+
+    if (xmlMeta?.es_nota_credito) {
+        return fallbackADraft(payload, 'Nota Crédito detectada en documento (siempre va a preliminar)');
     }
 
     // Re-validar moneda con el XML real
