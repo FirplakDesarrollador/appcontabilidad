@@ -2117,28 +2117,19 @@ export async function procesarRadicadoImportacionOSapDraft(payload: AutoSapPaylo
         };
 
         // 6.1 Buscar Socio de Negocio (priorizando PE* para importaciones)
-        const nitVariants = construirVariantesNit(nit);
-        const bpMap = new Map<string, any>();
-        for (const variant of nitVariants) {
-            const safeV = variant.replace(/'/g, "''");
-            const filter = encodeURIComponent(
-                `FederalTaxID eq '${safeV}' or FederalTaxID eq '${safeV}-0' or startswith(FederalTaxID,'${safeV}-') or contains(CardCode,'${safeV}')`
-            );
-            const bpRes = await sapRequestWithRetry(
-                `${baseUrl}/BusinessPartners?$filter=${filter}&$select=CardCode,CardName,CardType,FederalTaxID,Currency,Frozen`,
-                { method: 'GET', headers: authHeaders }
-            );
-            if (bpRes.status === 200 && Array.isArray(bpRes.data?.value)) {
-                for (const bp of bpRes.data.value) {
-                    if (bp.CardType === 'cSupplier' && bp.Frozen !== 'tYES') {
-                        bpMap.set(bp.CardCode, bp);
-                    }
-                }
-            }
-            if (bpMap.size > 0) break;
+        const { nitFilter, allowedNumericNits } = construirVariantesNit(nit);
+        const bpUrl = `${baseUrl}/BusinessPartners?$filter=CardType eq 'cSupplier' and Valid eq 'tYES' and ${nitFilter}&$select=CardCode,CardName,CardType,FederalTaxID,Currency,Frozen`;
+        const bpRes = await sapRequestWithRetry(encodeURI(bpUrl), { method: 'GET', headers: authHeaders });
+        if (bpRes.status !== 200) {
+            return fallbackADraft(payload, `Error consultando proveedor en SAP (${bpRes.status})`);
         }
+        const suppliers: any[] = (bpRes.data?.value || []).filter((bp: any) => {
+            if (bp.Frozen === 'tYES') return false;
+            const fedNum = String(bp.FederalTaxID || '').replace(/\D/g, '');
+            const codeNum = String(bp.CardCode || '').split('-')[0].replace(/\D/g, '');
+            return allowedNumericNits.has(fedNum) || allowedNumericNits.has(codeNum) || !fedNum;
+        });
 
-        const suppliers = Array.from(bpMap.values());
         if (suppliers.length === 0) {
             return fallbackADraft(payload, `No se encontró socio de negocio proveedor en SAP para NIT ${nit}`);
         }
