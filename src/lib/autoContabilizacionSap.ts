@@ -65,6 +65,45 @@ function esReteIcaPermitida(code: string): boolean {
     return c.startsWith('IC');
 }
 
+function esRetencionCompras(code: string): boolean {
+    const c = String(code || '').trim().toUpperCase();
+    return c === 'RFCO' || c === 'RFCD' || c === 'RFCM';
+}
+
+function esCuentaServiciosPura(accountCode: string): boolean {
+    const acc = String(accountCode || '').trim();
+    return (
+        acc.startsWith('5135') ||
+        acc.startsWith('5235') ||
+        acc.startsWith('7335') ||
+        acc.startsWith('5110') ||
+        acc.startsWith('5210') ||
+        acc.startsWith('7310') ||
+        acc === '51452005'
+    );
+}
+
+/**
+ * Territorialidad de ICA:
+ * - Sede principal Firplak: Itagüí (ICA0..ICA9, IC10).
+ * - R.ICA BOGOTA (ICB1..ICB4): SOLO aplica cuando el centro de costos corresponde a Bogotá (ej. GV-FHBOG / *BOG*).
+ * - R.ICA CALI (ICC1..ICC2): SOLO aplica cuando el centro de costos corresponde a Cali (ej. GV-FHCAL / *CAL*).
+ */
+function esIcaTerritorialAplicable(wtCode: string, costCenters: string[]): boolean {
+    const c = String(wtCode || '').trim().toUpperCase();
+    const normalizedCcs = costCenters
+        .map((cc) => String(cc || '').trim().toUpperCase())
+        .filter(Boolean);
+
+    if (c.startsWith('ICB')) {
+        return normalizedCcs.some((cc) => cc.includes('BOG'));
+    }
+    if (c.startsWith('ICC')) {
+        return normalizedCcs.some((cc) => cc.includes('CAL'));
+    }
+    return true;
+}
+
 async function proveedorHabilitadoAutoContabilizacion(nit: string): Promise<boolean> {
     const cleanBase = String(nit || '').split('-')[0].replace(/\D/g, '');
     if (!cleanBase) return false;
@@ -1041,11 +1080,24 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 }
                 const codes = reglaPorCuenta.get(accountCode) || [];
                 const lineVal = Number(dist.valor) || (distList.length === 1 ? (Number(total) || 0) : 0);
+                const lineCc = String(dist.centroCosto || dist.centroCostos || '').trim();
                 for (const code of codes) {
                     if (!activeWtSet.has(code)) {
                         return fallbackADraft(
                             payload,
                             `Retención ${code} de la regla no está activa en SAP para ${cardCode}`
+                        );
+                    }
+                    // Territorialidad ICA: omitir ICB* fuera de Bogotá e ICC* fuera de Cali
+                    if (!esIcaTerritorialAplicable(code, [lineCc])) {
+                        console.log(`[AutoSAP] [${nroFactura}] Omitiendo ${code} por territorialidad (CC="${lineCc || 'N/A'}")`);
+                        continue;
+                    }
+                    // Coherencia tributaria: no aplicar retención de compras sobre cuentas de servicios/honorarios
+                    if (esRetencionCompras(code) && esCuentaServiciosPura(accountCode)) {
+                        return fallbackADraft(
+                            payload,
+                            `Inconsistencia tributaria: retención de compras (${code}) sobre cuenta de servicios (${accountCode})`
                         );
                     }
                     wtSubBasePorRegla.set(code, (wtSubBasePorRegla.get(code) || 0) + lineVal);
@@ -1356,10 +1408,33 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 }
             }
         } else {
+            const invoiceCostCenters = documentLines
+                .map((l: any) => String(l.CostingCode || l.U_CentroCostos || '').trim())
+                .filter(Boolean);
+            const invoiceAccounts = documentLines
+                .map((l: any) => String(l.AccountCode || '').trim())
+                .filter(Boolean);
+
             wtCodesAplicables = activeWtCodes.filter((code) => {
+                if (!esIcaTerritorialAplicable(code, invoiceCostCenters)) {
+                    console.log(`[AutoSAP] [${nroFactura}] Omitiendo ${code} por territorialidad (CCs=${invoiceCostCenters.join(',') || 'N/A'})`);
+                    return false;
+                }
                 const baseMin = wtBaseMinMap.get(code) || 0;
                 return baseMin <= 0 || invoiceSubtotal >= baseMin;
             });
+
+            // Coherencia tributaria: no aplicar retención de compras sobre cuentas de servicios/honorarios
+            const compraInconsistente = wtCodesAplicables.find(
+                (code) => esRetencionCompras(code) && invoiceAccounts.some(esCuentaServiciosPura)
+            );
+            if (compraInconsistente) {
+                const srvAcc = invoiceAccounts.find(esCuentaServiciosPura);
+                return fallbackADraft(
+                    payload,
+                    `Inconsistencia tributaria: retención de compras (${compraInconsistente}) sobre cuenta de servicios (${srvAcc})`
+                );
+            }
 
             if (wtCodesAplicables.length > 0) {
                 invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => ({ WTCode }));
@@ -1691,11 +1766,24 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
                 }
                 const codes = reglaPorCuenta.get(accountCode) || [];
                 const lineVal = Number(dist.valor) || (distList.length === 1 ? (Number(total) || 0) : 0);
+                const lineCc = String(dist.centroCosto || dist.centroCostos || '').trim();
                 for (const code of codes) {
                     if (!activeWtSet.has(code)) {
                         return fallbackADraft(
                             payload,
                             `Retención ${code} de la regla no está activa en SAP para ${cardCode}`
+                        );
+                    }
+                    // Territorialidad ICA: omitir ICB* fuera de Bogotá e ICC* fuera de Cali
+                    if (!esIcaTerritorialAplicable(code, [lineCc])) {
+                        console.log(`[AutoSAP] [${nroFactura}] Omitiendo ${code} por territorialidad (CC="${lineCc || 'N/A'}")`);
+                        continue;
+                    }
+                    // Coherencia tributaria: no aplicar retención de compras sobre cuentas de servicios/honorarios
+                    if (esRetencionCompras(code) && esCuentaServiciosPura(accountCode)) {
+                        return fallbackADraft(
+                            payload,
+                            `Inconsistencia tributaria: retención de compras (${code}) sobre cuenta de servicios (${accountCode})`
                         );
                     }
                     wtSubBasePorRegla.set(code, (wtSubBasePorRegla.get(code) || 0) + lineVal);
@@ -1777,8 +1865,15 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
 
         const docSubtotal = linesTotal > 0 ? linesTotal : (Number(total) || 0);
 
-        // Filtrar retenciones según la base mínima configurada en SAP (U_HBT_BasMin)
+        // Filtrar retenciones según territorialidad ICA y base mínima configurada en SAP (U_HBT_BasMin)
+        const dsCostCenters = documentLines
+            .map((l: any) => String(l.CostingCode || l.U_CentroCostos || '').trim())
+            .filter(Boolean);
         const wtCodesAplicables = activeWtCodes.filter((code) => {
+            if (!esIcaTerritorialAplicable(code, dsCostCenters)) {
+                console.log(`[AutoSAP-DS] [ID ${itemId}] Omitiendo ${code} por territorialidad (CCs=${dsCostCenters.join(',') || 'N/A'})`);
+                return false;
+            }
             const baseMin = wtBaseMinMap.get(code) || 0;
             return baseMin <= 0 || docSubtotal >= baseMin;
         });
