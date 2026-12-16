@@ -341,6 +341,22 @@ async function emitirEventoAutoAprobacion(
   }
 }
 
+async function dispararSapAutoAprobacion(facturaId: number) {
+  const appBaseUrl = (Deno.env.get('APP_BASE_URL') || 'https://appcontabilidad.vercel.app').replace(/\/$/, '')
+  try {
+    console.log(`[sincronizar-con-facture] 🏦 Disparando SAP (Contabilización Automática / Preliminar) para factura auto-aprobada ID ${facturaId}...`)
+    const res = await fetch(`${appBaseUrl}/api/sap/manual-draft`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ invoiceId: String(facturaId), source: 'Registro_de_Facturas' })
+    })
+    const txt = await res.text()
+    console.log(`[sincronizar-con-facture] Respuesta SAP auto-aprobación ID ${facturaId} (HTTP ${res.status}): ${txt.slice(0, 300)}`)
+  } catch (err: any) {
+    console.warn(`[sincronizar-con-facture] ⚠️ Error disparando SAP para auto-aprobación ID ${facturaId}:`, err?.message || err)
+  }
+}
+
 async function buscarFacturaExistenteMismoProveedor(
   supabase: any,
   candidateNumbers: string[],
@@ -540,6 +556,9 @@ Deno.serve(async (req: Request) => {
             if (checkData?.Aprobacion_Doliente === 'Aprobado') {
               isAutoApproved = true
               await emitirEventoAutoAprobacion(supabase, generatedId, responsable)
+              if (!isNC) {
+                await dispararSapAutoAprobacion(generatedId)
+              }
             }
           } catch (_cErr) {}
 
@@ -781,6 +800,9 @@ Deno.serve(async (req: Request) => {
           if (checkData?.Aprobacion_Doliente === 'Aprobado') {
             isAutoApproved = true
             await emitirEventoAutoAprobacion(supabase, generatedId, responsable)
+            if (!isNC) {
+              await dispararSapAutoAprobacion(generatedId)
+            }
           }
         } catch (_cErr) {}
 
