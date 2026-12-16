@@ -78,8 +78,7 @@ function esCuentaServiciosPura(accountCode: string): boolean {
         acc.startsWith('7335') ||
         acc.startsWith('5110') ||
         acc.startsWith('5210') ||
-        acc.startsWith('7310') ||
-        acc === '51452005'
+        acc.startsWith('7310')
     );
 }
 
