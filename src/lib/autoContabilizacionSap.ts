@@ -879,6 +879,21 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         if (dupRes.status === 200 && (dupRes.data?.value || []).length > 0) {
             const existingInv = dupRes.data.value[0];
             console.log(`[AutoSAP] [${nroFactura}] Ya existe contabilizada en SAP (DocEntry=${existingInv.DocEntry}, DocNum=${existingInv.DocNum})`);
+            if (itemId && !isNaN(Number(itemId))) {
+                try {
+                    await supabaseAdmin
+                        .from('Registro_Facturas')
+                        .update({
+                            Gestion_Contabilidad: 'Procesado',
+                            FechaProcesado: new Date().toISOString(),
+                            DigitadoPor: 'Contabilización Automática',
+                            updated_at: new Date().toISOString(),
+                        })
+                        .eq('ID', Number(itemId));
+                } catch (upErr: any) {
+                    console.warn(`[AutoSAP] [${nroFactura}] Error marcando Procesado (alreadyExists):`, upErr?.message || upErr);
+                }
+            }
             return {
                 success: true,
                 autoPosted: true,
@@ -1188,7 +1203,28 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         const created = postRes.data;
         console.log(`[AutoSAP] [${nroFactura}] ✅ Contabilizada en SAP: DocEntry=${created.DocEntry}, DocNum=${created.DocNum}, TransNum=${created.TransNum}`);
 
-        // 6.6 Completar campos de localización HBT en el asiento contable (U_HBT_Tercero, U_HBT_Impuesto, U_HBT_Base, U_HBT_TarRet)
+        // 6.6 Marcar Procesado en Supabase INMEDIATAMENTE después de crear la factura en SAP
+        // (antes del PATCH al asiento y Logout, para que nunca quede en 'Por Procesar' si ocurre un timeout posterior)
+        if (itemId && !isNaN(Number(itemId))) {
+            try {
+                const { error: markErr } = await supabaseAdmin
+                    .from('Registro_Facturas')
+                    .update({
+                        Gestion_Contabilidad: 'Procesado',
+                        FechaProcesado: new Date().toISOString(),
+                        DigitadoPor: 'Contabilización Automática',
+                        updated_at: new Date().toISOString(),
+                    })
+                    .eq('ID', Number(itemId));
+                if (markErr) {
+                    console.warn(`[AutoSAP] [${nroFactura}] Error marcando Procesado en Supabase:`, markErr.message);
+                }
+            } catch (upErr: any) {
+                console.warn(`[AutoSAP] [${nroFactura}] Excepción marcando Procesado en Supabase:`, upErr?.message || upErr);
+            }
+        }
+
+        // 6.7 Completar campos de localización HBT en el asiento contable (U_HBT_Tercero, U_HBT_Impuesto, U_HBT_Base, U_HBT_TarRet)
         if (created?.TransNum) {
             await actualizarCamposHbtEnAsiento(
                 baseUrl,
