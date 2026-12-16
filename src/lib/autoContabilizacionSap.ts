@@ -84,9 +84,9 @@ function esCuentaServiciosPura(accountCode: string): boolean {
 
 /**
  * Territorialidad de ICA:
- * - Sede principal Firplak: Itagüí (ICA0..ICA9, IC10).
- * - R.ICA BOGOTA (ICB1..ICB4): SOLO aplica cuando el centro de costos corresponde a Bogotá (ej. GV-FHBOG / *BOG*).
- * - R.ICA CALI (ICC1..ICC2): SOLO aplica cuando el centro de costos corresponde a Cali (ej. GV-FHCAL / *CAL*).
+ * - Sede principal Firplak: Itagüí (ICA0..ICA9, IC10) → aplican normal.
+ * - R.ICA BOGOTA (ICB1..ICB4): SOLO aplica en el centro de costos GV-FHBOG.
+ * - R.ICA CALI (ICC1..ICC2): SOLO aplica en el centro de costos GV-FHCAL.
  */
 function esIcaTerritorialAplicable(wtCode: string, costCenters: string[]): boolean {
     const c = String(wtCode || '').trim().toUpperCase();
@@ -95,10 +95,10 @@ function esIcaTerritorialAplicable(wtCode: string, costCenters: string[]): boole
         .filter(Boolean);
 
     if (c.startsWith('ICB')) {
-        return normalizedCcs.some((cc) => cc.includes('BOG'));
+        return normalizedCcs.some((cc) => cc === 'GV-FHBOG' || cc.startsWith('GV-FHBOG'));
     }
     if (c.startsWith('ICC')) {
-        return normalizedCcs.some((cc) => cc.includes('CAL'));
+        return normalizedCcs.some((cc) => cc === 'GV-FHCAL' || cc.startsWith('GV-FHCAL'));
     }
     return true;
 }
