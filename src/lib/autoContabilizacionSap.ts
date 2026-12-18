@@ -1888,18 +1888,31 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
 
         const docSubtotal = linesTotal > 0 ? linesTotal : (Number(total) || 0);
 
-        // Filtrar retenciones según territorialidad ICA y base mínima configurada en SAP (U_HBT_BasMin)
+        // Filtrar retenciones según reglas por cuenta (si existen), territorialidad ICA y base mínima (U_HBT_BasMin)
         const dsCostCenters = documentLines
             .map((l: any) => String(l.CostingCode || l.U_CentroCostos || '').trim())
             .filter(Boolean);
-        const wtCodesAplicables = activeWtCodes.filter((code) => {
-            if (!esIcaTerritorialAplicable(code, dsCostCenters)) {
-                console.log(`[AutoSAP-DS] [ID ${itemId}] Omitiendo ${code} por territorialidad (CCs=${dsCostCenters.join(',') || 'N/A'})`);
-                return false;
+        let wtCodesAplicables: string[] = [];
+        const wtCustomBaseMap = new Map<string, number>();
+
+        if (usaReglasPorCuenta) {
+            for (const [code, subBase] of wtSubBasePorRegla.entries()) {
+                const baseMin = wtBaseMinMap.get(code) || 0;
+                if (subBase > 0 && (baseMin <= 0 || subBase >= baseMin)) {
+                    wtCodesAplicables.push(code);
+                    wtCustomBaseMap.set(code, Math.round(subBase * 100) / 100);
+                }
             }
-            const baseMin = wtBaseMinMap.get(code) || 0;
-            return baseMin <= 0 || docSubtotal >= baseMin;
-        });
+        } else {
+            wtCodesAplicables = activeWtCodes.filter((code) => {
+                if (!esIcaTerritorialAplicable(code, dsCostCenters)) {
+                    console.log(`[AutoSAP-DS] [ID ${itemId}] Omitiendo ${code} por territorialidad (CCs=${dsCostCenters.join(',') || 'N/A'})`);
+                    return false;
+                }
+                const baseMin = wtBaseMinMap.get(code) || 0;
+                return baseMin <= 0 || docSubtotal >= baseMin;
+            });
+        }
 
         if (wtCodesAplicables.length === 0) {
             for (const line of documentLines) {
@@ -1928,7 +1941,23 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
         };
 
         if (wtCodesAplicables.length > 0) {
-            invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => ({ WTCode }));
+            const hasPartialBases = usaReglasPorCuenta && wtCodesAplicables.some(
+                (code) => Math.abs((wtCustomBaseMap.get(code) || 0) - docSubtotal) > 5
+            );
+            if (hasPartialBases) {
+                invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => {
+                    const subBase = wtCustomBaseMap.get(WTCode) || docSubtotal;
+                    const rate = wtRateMap.get(WTCode) || 0;
+                    const wtAmt = Math.round(((subBase * rate) / 100) * 100) / 100;
+                    return {
+                        WTCode,
+                        TaxableAmount: wtAmt,
+                        WTAmount: wtAmt,
+                    };
+                });
+            } else {
+                invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => ({ WTCode }));
+            }
         }
 
         console.log(
@@ -1954,7 +1983,15 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
 
         // 4.7 Actualizar U_HBT_Tercero y campos HBT en el asiento contable
         if (created?.TransNum) {
-            await actualizarCamposHbtEnAsiento(baseUrl, authHeaders, created, cardCode, wtRateMap, wtAccountMap);
+            await actualizarCamposHbtEnAsiento(
+                baseUrl,
+                authHeaders,
+                created,
+                cardCode,
+                wtRateMap,
+                wtAccountMap,
+                wtCustomBaseMap.size > 0 ? wtCustomBaseMap : undefined
+            );
         }
 
         return {
