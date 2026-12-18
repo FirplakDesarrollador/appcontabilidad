@@ -31,6 +31,7 @@ export interface AutoSapPayload extends SapDraftPayload {
     entradasMercancia?: EntradaMercanciaSeleccionada[];
     datosXml?: DatosXmlFactura | null;
     fechaCreacion?: string | null;
+    skipDuplicateCheck?: boolean;
 }
 
 export interface AutoSapResult {
@@ -1690,7 +1691,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
         const cardName = String(selectedBp.CardName || proveedorName || 'N/A');
 
         // 4.2 Anti-duplicado por ID del Documento Soporte en Comments
-        if (itemId) {
+        if (itemId && !payload.skipDuplicateCheck) {
             const dupRes = await sapRequestWithRetry(
                 encodeURI(`${baseUrl}/PurchaseInvoices?$filter=CardCode eq '${cardCode.replace(/'/g, "''")}' and Cancelled eq 'tNO' and CancelStatus eq 'csNo' and contains(Comments,'ID: ${String(itemId).replace(/'/g, "''")}')&$select=DocEntry,DocNum,TransNum`),
                 { method: 'GET', headers: authHeaders }
