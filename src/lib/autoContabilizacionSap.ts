@@ -1147,7 +1147,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         // 6.3 Verificar que no exista ya la factura contabilizada en SAP (anti-duplicado)
         const escapedNum = String(nroFactura || '').replace(/'/g, "''");
         const dupRes = await sapRequestWithRetry(
-            encodeURI(`${baseUrl}/PurchaseInvoices?$filter=CardCode eq '${cardCode.replace(/'/g, "''")}' and NumAtCard eq '${escapedNum}'&$select=DocEntry,DocNum,TransNum`),
+            encodeURI(`${baseUrl}/PurchaseInvoices?$filter=CardCode eq '${cardCode.replace(/'/g, "''")}' and NumAtCard eq '${escapedNum}' and Cancelled eq 'tNO' and CancelStatus eq 'csNo'&$select=DocEntry,DocNum,TransNum`),
             { method: 'GET', headers: authHeaders }
         );
         if (dupRes.status === 200 && (dupRes.data?.value || []).length > 0) {
@@ -1692,7 +1692,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
         // 4.2 Anti-duplicado por ID del Documento Soporte en Comments
         if (itemId) {
             const dupRes = await sapRequestWithRetry(
-                encodeURI(`${baseUrl}/PurchaseInvoices?$filter=CardCode eq '${cardCode.replace(/'/g, "''")}' and Cancelled eq 'tNO' and contains(Comments,'ID: ${String(itemId).replace(/'/g, "''")}')&$select=DocEntry,DocNum,TransNum`),
+                encodeURI(`${baseUrl}/PurchaseInvoices?$filter=CardCode eq '${cardCode.replace(/'/g, "''")}' and Cancelled eq 'tNO' and CancelStatus eq 'csNo' and contains(Comments,'ID: ${String(itemId).replace(/'/g, "''")}')&$select=DocEntry,DocNum,TransNum`),
                 { method: 'GET', headers: authHeaders }
             );
             if (dupRes.status === 200 && (dupRes.data?.value || []).length > 0) {
@@ -2300,7 +2300,7 @@ export async function procesarRadicadoImportacionOSapDraft(payload: AutoSapPaylo
         const safeRef = String(nroFactura || '').trim().replace(/'/g, "''");
         if (safeRef) {
             const dupFilter = encodeURIComponent(
-                `CardCode eq '${cardCode.replace(/'/g, "''")}' and NumAtCard eq '${safeRef}' and Cancelled eq 'tNO'`
+                `CardCode eq '${cardCode.replace(/'/g, "''")}' and NumAtCard eq '${safeRef}' and Cancelled eq 'tNO' and CancelStatus eq 'csNo'`
             );
             const dupRes = await sapRequestWithRetry(
                 `${baseUrl}/PurchaseInvoices?$filter=${dupFilter}&$select=DocEntry,DocNum,TransNum&$top=1`,
