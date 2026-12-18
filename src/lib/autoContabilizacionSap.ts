@@ -660,6 +660,28 @@ interface ReglaRetencionProveedor {
 }
 
 /**
+ * Busca la regla de retención para una cuenta contable:
+ * 1) Coincidencia exacta (ej. 52351510)
+ * 2) Prefijo más largo (ej. 5235 aplica a 52351510, 52351515, 52351520, 52351530...)
+ */
+function resolverReglaPorCuenta(
+    accountCode: string,
+    reglaPorCuenta: Map<string, string[]>
+): string[] | null {
+    const cleanAcc = String(accountCode || '').trim();
+    if (!cleanAcc) return null;
+    if (reglaPorCuenta.has(cleanAcc)) return reglaPorCuenta.get(cleanAcc)!;
+    let bestPrefix = '';
+    for (const key of reglaPorCuenta.keys()) {
+        const cleanKey = String(key || '').trim();
+        if (cleanKey && cleanAcc.startsWith(cleanKey) && cleanKey.length > bestPrefix.length) {
+            bestPrefix = cleanKey;
+        }
+    }
+    return bestPrefix ? reglaPorCuenta.get(bestPrefix)! : null;
+}
+
+/**
  * Consulta las reglas activas (NIT + Cuenta Contable -> WTCode[]) configuradas en Supabase.
  * Si la tabla aún no existe o el proveedor no tiene reglas específicas, devuelve [].
  */
@@ -1071,13 +1093,14 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 const rawAccount = String(dist.cuenta || '').trim();
                 const acctMatch = rawAccount.match(/^(\d+)/);
                 const accountCode = acctMatch ? acctMatch[1] : rawAccount;
-                if (!reglaPorCuenta.has(accountCode)) {
+                const matchedCodes = resolverReglaPorCuenta(accountCode, reglaPorCuenta);
+                if (!matchedCodes) {
                     return fallbackADraft(
                         payload,
                         `Cuenta ${accountCode} sin regla de retención matriculada para NIT ${nit}`
                     );
                 }
-                const codes = reglaPorCuenta.get(accountCode) || [];
+                const codes = matchedCodes;
                 const lineVal = Number(dist.valor) || (distList.length === 1 ? (Number(total) || 0) : 0);
                 const lineCc = String(dist.centroCosto || dist.centroCostos || '').trim();
                 for (const code of codes) {
@@ -1757,13 +1780,14 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
                 const rawAccount = String(dist.cuenta || '').trim();
                 const acctMatch = rawAccount.match(/^(\d+)/);
                 const accountCode = acctMatch ? acctMatch[1] : rawAccount;
-                if (!reglaPorCuenta.has(accountCode)) {
+                const matchedCodes = resolverReglaPorCuenta(accountCode, reglaPorCuenta);
+                if (!matchedCodes) {
                     return fallbackADraft(
                         payload,
                         `Cuenta ${accountCode} sin regla de retención matriculada para NIT ${nit}`
                     );
                 }
-                const codes = reglaPorCuenta.get(accountCode) || [];
+                const codes = matchedCodes;
                 const lineVal = Number(dist.valor) || (distList.length === 1 ? (Number(total) || 0) : 0);
                 const lineCc = String(dist.centroCosto || dist.centroCostos || '').trim();
                 for (const code of codes) {
