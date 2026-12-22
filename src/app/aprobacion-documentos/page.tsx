@@ -377,6 +377,7 @@ export default function SupportDocumentsPage() {
         Anticipo: item.tiene_anticipo || item.Anticipo || item.anticipo || "N/A",
         tiene_anticipo: item.tiene_anticipo || item.Anticipo || item.anticipo || null,
         Created: item.fecha_creacion || item.Created || item.created_at,
+        DigitadoPor: item.DigitadoPor || item.ProcesadoPor || "",
         centro_costos: item.centro_costos || item.CentroCostos || item.Centro_x0020_de_x0020_Costos || "",
         tablaCostos: item.tablaCostos || item.TablaCostos || ""
     }));
@@ -1096,6 +1097,31 @@ export default function SupportDocumentsPage() {
                         ) : (
                             <span className="text-[10px] font-bold text-gray-600 uppercase tracking-tight">
                                 {p.value || 'Pendiente'}
+                            </span>
+                        )}
+                    </div>
+                );
+            }
+        },
+        {
+            headerName: 'Digitado por',
+            field: 'DigitadoPor',
+            width: 195,
+            cellRenderer: (p: any) => {
+                const val = String(p.value || p.data?.ProcesadoPor || '').trim();
+                if (!val) {
+                    return <div className="text-[10px] text-gray-300 font-medium italic h-full flex items-center">Sin asignar</div>;
+                }
+                const isAuto = val.toLowerCase().includes('autom');
+                return (
+                    <div className="h-full flex items-center">
+                        {isAuto ? (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 truncate">
+                                {val}
+                            </span>
+                        ) : (
+                            <span className="text-xs font-semibold text-gray-700 truncate" title={val}>
+                                {val}
                             </span>
                         )}
                     </div>
