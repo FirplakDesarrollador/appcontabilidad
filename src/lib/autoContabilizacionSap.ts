@@ -1,6 +1,7 @@
 import {
     construirVariantesNit,
     createSapDraft,
+    obtenerFechaVencimientoEspecial,
     sapRequest,
     sapRequestWithRetry,
     type SapDraftPayload,
@@ -1375,12 +1376,14 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
 
         // 6.5 Crear Factura de Proveedores definitiva en SAP (POST /PurchaseInvoices)
         const finalComments = String(observations || '').trim();
+        const specialDueDate = obtenerFechaVencimientoEspecial(nit, fechaEmision);
         const invoiceBody: any = {
             DocType: 'dDocument_Items',
             CardCode: cardCode,
             NumAtCard: String(nroFactura || '').substring(0, 100),
             DocDate: fechaEmision,
             TaxDate: fechaEmision,
+            ...(specialDueDate ? { DocDueDate: specialDueDate } : {}),
             DiscountPercent: 0,
             Comments: finalComments.substring(0, 250),
             DocumentLines: documentLines,
@@ -1929,6 +1932,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
         // 4.6 Crear Documento Soporte definitivo en SAP (POST /PurchaseInvoices con serie DSE)
         const nextNumStr = String(activeDseSeries.NextNumber || nroFactura || itemId || '').substring(0, 100);
         const finalComments = String(observations || '').trim();
+        const specialDueDateDs = obtenerFechaVencimientoEspecial(nit, fechaDocumento);
 
         const invoiceBody: any = {
             DocType: 'dDocument_Items',
@@ -1937,6 +1941,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
             NumAtCard: nextNumStr,
             DocDate: fechaDocumento,
             TaxDate: fechaDocumento,
+            ...(specialDueDateDs ? { DocDueDate: specialDueDateDs } : {}),
             DiscountPercent: 0,
             Comments: finalComments.substring(0, 250),
             U_HBT_MedPag: '10',

@@ -210,6 +210,37 @@ export function construirVariantesNit(nit: string) {
     };
 }
 
+/**
+ * Reglas especiales de fecha de vencimiento por acuerdo de pago con proveedor:
+ * - METALMECANICAS ARIAS S.A.S (NIT 811044001): acuerdo de pago semestral los 20 de junio y 20 de diciembre.
+ *   Calcula el próximo corte semestral (20-jun o 20-dic) respecto a max(fechaDocumento, hoy Colombia).
+ *   Ej.: entre 21-dic-2026 y 20-jun-2027 devuelve '2027-06-20'; luego pasa automáticamente a '2027-12-20'.
+ */
+export function obtenerFechaVencimientoEspecial(nit: string, fechaDocumento?: string | null): string | null {
+    const nitBase = String(nit || '').split('-')[0].replace(/\D/g, '');
+    if (nitBase !== '811044001') return null;
+
+    const todayCol = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Bogota',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+    }).format(new Date());
+
+    const refIso =
+        fechaDocumento && /^\d{4}-\d{2}-\d{2}$/.test(fechaDocumento) && fechaDocumento > todayCol
+            ? fechaDocumento
+            : todayCol;
+
+    const year = Number(refIso.slice(0, 4));
+    const jun20 = `${year}-06-20`;
+    const dec20 = `${year}-12-20`;
+
+    if (refIso <= jun20) return jun20;
+    if (refIso <= dec20) return dec20;
+    return `${year + 1}-06-20`;
+}
+
 export async function createSapDraft(payload: SapDraftPayload) {
     const { 
         nit, 
@@ -522,12 +553,16 @@ export async function createSapDraft(payload: SapDraftPayload) {
         // 5. CREATE DRAFT (oPurchaseInvoices)
         const finalComments = String(observations || '').trim();
         
+        const draftDocDate = new Date().toISOString().split('T')[0];
+        const specialDueDate = obtenerFechaVencimientoEspecial(nit, draftDocDate);
+
         const draftBody: any = {
             DocObjectCode: "oPurchaseInvoices",
             DocType: "dDocument_Items",
             CardCode: String(cardCode).substring(0, 50),
             NumAtCard: String(nroFactura || '').substring(0, 100),
-            DocDate: new Date().toISOString().split('T')[0],
+            DocDate: draftDocDate,
+            ...(specialDueDate ? { DocDueDate: specialDueDate } : {}),
             Comments: finalComments.substring(0, 250), // SAP limit is usually 250
             DocumentLines: documentLines,
             Series: -1, // Manual
