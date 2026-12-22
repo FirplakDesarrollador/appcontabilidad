@@ -219,6 +219,32 @@ export default function RadicadosImportacionPage() {
         { headerName: 'Responsable', field: 'Responsable_de_Autorizar', width: 200, cellRenderer: (p: any) => <div className="flex flex-col justify-center h-full"><div className="text-xs font-semibold text-gray-600">{p.value || "Sin asignar"}</div><div className="text-[10px] text-gray-400 font-medium">{p.data?.Created ? new Date(p.data.Created).toLocaleDateString() : ""}</div></div> },
         { headerName: 'Estado', field: 'Aprobacion_Doliente', width: 140, cellRenderer: (p: any) => <div className="h-full flex items-center"><span className={`inline-flex items-center px-3 py-1 rounded-full text-[10px] font-bold border ${getStatusStyles(p.value)}`}>{p.value || "Pendiente"}</span></div> },
         { headerName: 'G. Contabilidad', field: 'Gestion_Contabilidad', width: 160, cellRenderer: (p: any) => <div className="text-[10px] font-bold text-gray-600 uppercase tracking-tight h-full flex items-center">{(!p.value || p.value === "Pendiente") ? "Por Procesar" : p.value}</div> },
+        {
+            headerName: 'Digitado por',
+            field: 'DigitadoPor',
+            width: 195,
+            valueGetter: (p: any) => p.data?.DigitadoPor || p.data?.ProcesadoPor || '',
+            cellRenderer: (p: any) => {
+                const val = String(p.value || '').trim();
+                if (!val) {
+                    return <div className="text-[10px] text-gray-300 font-medium italic h-full flex items-center">Sin asignar</div>;
+                }
+                const isAuto = val.toLowerCase().includes('autom');
+                return (
+                    <div className="h-full flex items-center">
+                        {isAuto ? (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 truncate">
+                                {val}
+                            </span>
+                        ) : (
+                            <span className="text-xs font-semibold text-gray-700 truncate" title={val}>
+                                {val}
+                            </span>
+                        )}
+                    </div>
+                );
+            }
+        },
         { headerName: 'Consecutivo', field: 'Consecutivo', width: 130, cellRenderer: (p: any) => <div className="text-xs font-bold text-gray-600 h-full flex items-center">{p.value || "N/A"}</div> },
         { headerName: 'Fecha Creación', field: 'Created', width: 160, cellRenderer: (p: any) => <div className="text-[10px] font-bold text-gray-500 uppercase tracking-tight h-full flex items-center">{p.value ? new Date(p.value).toLocaleString() : "Sin fecha"}</div> },
         { headerName: 'C. Costos / Cuenta', field: 'centro_costos', width: 250, cellRenderer: (p: any) => <div className="text-[10px] font-bold text-gray-500 w-full h-full flex items-center">{p.value}</div> },
