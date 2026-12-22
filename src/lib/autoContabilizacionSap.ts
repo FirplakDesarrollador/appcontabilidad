@@ -1374,7 +1374,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         }
 
         // 6.5 Crear Factura de Proveedores definitiva en SAP (POST /PurchaseInvoices)
-        const finalComments = `Proveedor: ${cardName} | Factura: ${nroFactura} | ID: ${itemId || 'N/A'} | Contabilización Automática | Obs: ${observations || ''}`;
+        const finalComments = String(observations || '').trim();
         const invoiceBody: any = {
             DocType: 'dDocument_Items',
             CardCode: cardCode,
@@ -1690,10 +1690,15 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
         const cardCode = String(selectedBp.CardCode);
         const cardName = String(selectedBp.CardName || proveedorName || 'N/A');
 
-        // 4.2 Anti-duplicado por ID del Documento Soporte en Comments
+        // 4.2 Anti-duplicado: verificar por consecutivo DSE guardado (o ID en Comments para registros previos)
         if (itemId && !payload.skipDuplicateCheck) {
+            const consecNum = Number(String(consecutivo || '').replace(/\D/g, ''));
+            const dupFilter =
+                consecNum > 0 && String(consecNum) !== String(itemId)
+                    ? `CardCode eq '${cardCode.replace(/'/g, "''")}' and Cancelled eq 'tNO' and CancelStatus eq 'csNo' and (DocNum eq ${consecNum} or contains(Comments,'ID: ${String(itemId).replace(/'/g, "''")}'))`
+                    : `CardCode eq '${cardCode.replace(/'/g, "''")}' and Cancelled eq 'tNO' and CancelStatus eq 'csNo' and contains(Comments,'ID: ${String(itemId).replace(/'/g, "''")}')`;
             const dupRes = await sapRequestWithRetry(
-                encodeURI(`${baseUrl}/PurchaseInvoices?$filter=CardCode eq '${cardCode.replace(/'/g, "''")}' and Cancelled eq 'tNO' and CancelStatus eq 'csNo' and contains(Comments,'ID: ${String(itemId).replace(/'/g, "''")}')&$select=DocEntry,DocNum,TransNum`),
+                encodeURI(`${baseUrl}/PurchaseInvoices?$filter=${dupFilter}&$select=DocEntry,DocNum,TransNum`),
                 { method: 'GET', headers: authHeaders }
             );
             if (dupRes.status === 200 && (dupRes.data?.value || []).length > 0) {
@@ -1923,7 +1928,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
 
         // 4.6 Crear Documento Soporte definitivo en SAP (POST /PurchaseInvoices con serie DSE)
         const nextNumStr = String(activeDseSeries.NextNumber || nroFactura || itemId || '').substring(0, 100);
-        const finalComments = `Proveedor: ${cardName} | Documento Soporte | ID: ${itemId || 'N/A'} | Contabilización Automática | Obs: ${observations || ''}`;
+        const finalComments = String(observations || '').trim();
 
         const invoiceBody: any = {
             DocType: 'dDocument_Items',

@@ -520,8 +520,7 @@ export async function createSapDraft(payload: SapDraftPayload) {
         // A solicitud del usuario, NUNCA usar Series de SAP. Siempre usar manual con el Consecutivo.
         
         // 5. CREATE DRAFT (oPurchaseInvoices)
-        const displayProveedor = proveedorName || cardName || 'N/A';
-        const finalComments = `Proveedor: ${displayProveedor} | Factura: ${nroFactura} | ID: ${itemId || 'N/A'} | Portal: ${docTypeDesc} | Obs: ${observations || ''}`;
+        const finalComments = String(observations || '').trim();
         
         const draftBody: any = {
             DocObjectCode: "oPurchaseInvoices",
