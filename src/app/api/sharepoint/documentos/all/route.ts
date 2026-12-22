@@ -15,7 +15,7 @@ export async function GET(req: Request) {
 
         console.log(`[API] Fetching Documento_Soporte from Supabase (pending=${pending}, offset=${offset})...`);
         
-        const columns = 'id, sharepoint_id, nit, proveedor, valor_total, consecutivo, aprobacion_doliente, gestion_contabilidad, observaciones, responsable_id, centro_costos, attachments, fecha_creacion, responsable_nombre, tiene_anticipo, pdf_url, adjunto, fecha_aprobacion';
+        const columns = 'id, sharepoint_id, nit, proveedor, valor_total, consecutivo, aprobacion_doliente, gestion_contabilidad, observaciones, responsable_id, centro_costos, attachments, fecha_creacion, responsable_nombre, tiene_anticipo, pdf_url, adjunto, fecha_aprobacion, DigitadoPor, ProcesadoPor, FechaProcesado';
 
         let allData: any[] = [];
         let currentOffset = offset;
