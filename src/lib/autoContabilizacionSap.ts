@@ -1695,7 +1695,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
 
         // 4.2 Anti-duplicado: verificar por consecutivo DSE guardado (o ID en Comments para registros previos)
         if (itemId && !payload.skipDuplicateCheck) {
-            const consecNum = Number(String(consecutivo || '').replace(/\D/g, ''));
+            const consecNum = Number(String(payload.consecutivo || '').replace(/\D/g, ''));
             const dupFilter =
                 consecNum > 0 && String(consecNum) !== String(itemId)
                     ? `CardCode eq '${cardCode.replace(/'/g, "''")}' and Cancelled eq 'tNO' and CancelStatus eq 'csNo' and (DocNum eq ${consecNum} or contains(Comments,'ID: ${String(itemId).replace(/'/g, "''")}'))`
