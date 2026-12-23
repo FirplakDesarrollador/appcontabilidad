@@ -16,6 +16,26 @@ ModuleRegistry.registerModules([AllCommunityModule, ClientSideRowModelModule, Cs
 
 const AG_GRID_LOCALE_ES = {
     noRowsToShow: 'No hay radicados para mostrar',
+    filterOoo: 'Filtrar...',
+    equals: 'Igual a',
+    notEqual: 'Diferente de',
+    blank: 'En blanco',
+    notBlank: 'No vacío',
+    lessThan: 'Menor que',
+    greaterThan: 'Mayor que',
+    lessThanOrEqual: 'Menor o igual que',
+    greaterThanOrEqual: 'Mayor o igual que',
+    inRange: 'En rango',
+    contains: 'Contiene',
+    notContains: 'No contiene',
+    startsWith: 'Empieza por',
+    endsWith: 'Termina en',
+    andCondition: 'Y',
+    orCondition: 'O',
+    applyFilter: 'Aplicar',
+    resetFilter: 'Restablecer',
+    clearFilter: 'Limpiar',
+    cancelFilter: 'Cancelar',
 };
 
 const getStatusStyles = (status: string) => {
@@ -74,7 +94,7 @@ export default function RadicadosImportacionPage() {
     const [isDetalleModalOpen, setIsDetalleModalOpen] = useState(false);
     const [selectedRadicado, setSelectedRadicado] = useState<any>(null);
     const [syncingId, setSyncingId] = useState<number | null>(null);
-    const [showFilters, setShowFilters] = useState(false);
+    const [showFilters, setShowFilters] = useState(true);
     const [activeTab, setActiveTab] = useState("Por Procesar");
     const gridRef = useRef<any>(null);
 
@@ -215,10 +235,10 @@ export default function RadicadosImportacionPage() {
         { headerName: 'NIT', field: 'Nit', width: 130, cellRenderer: (p: any) => <div className="text-xs font-bold text-gray-600 h-full flex items-center">{p.value || "N/A"}</div> },
         { headerName: 'Proveedor', field: 'Proveedor', width: 250, cellRenderer: (p: any) => <div className="text-sm font-bold text-gray-800 h-full flex items-center">{p.value || "N/A"}</div> },
         { headerName: 'Factura', field: 'Nro_Factura', width: 160, cellRenderer: (p: any) => <div className="flex flex-col justify-center h-full"><div className="font-bold text-[#254153] leading-none">{p.value || "S/N"}</div><div className="text-[10px] text-gray-400 mt-1 font-medium tracking-tight">REF: {p.data?.id}</div></div> },
-        { headerName: 'Valor total', field: 'Monto', width: 140, cellRenderer: (p: any) => <div className="text-sm font-extrabold text-[#254153] h-full flex items-center">{formatCurrency(p.value)}</div> },
+        { headerName: 'Valor total', field: 'Monto', width: 140, filter: 'agNumberColumnFilter', cellRenderer: (p: any) => <div className="text-sm font-extrabold text-[#254153] h-full flex items-center">{formatCurrency(p.value)}</div> },
         { headerName: 'Responsable', field: 'Responsable_de_Autorizar', width: 200, cellRenderer: (p: any) => <div className="flex flex-col justify-center h-full"><div className="text-xs font-semibold text-gray-600">{p.value || "Sin asignar"}</div><div className="text-[10px] text-gray-400 font-medium">{p.data?.Created ? new Date(p.data.Created).toLocaleDateString() : ""}</div></div> },
         { headerName: 'Estado', field: 'Aprobacion_Doliente', width: 140, cellRenderer: (p: any) => <div className="h-full flex items-center"><span className={`inline-flex items-center px-3 py-1 rounded-full text-[10px] font-bold border ${getStatusStyles(p.value)}`}>{p.value || "Pendiente"}</span></div> },
-        { headerName: 'G. Contabilidad', field: 'Gestion_Contabilidad', width: 160, cellRenderer: (p: any) => <div className="text-[10px] font-bold text-gray-600 uppercase tracking-tight h-full flex items-center">{(!p.value || p.value === "Pendiente") ? "Por Procesar" : p.value}</div> },
+        { headerName: 'G. Contabilidad', field: 'Gestion_Contabilidad', width: 160, valueGetter: (p: any) => (!p.data?.Gestion_Contabilidad || p.data.Gestion_Contabilidad === "Pendiente") ? "Por Procesar" : p.data.Gestion_Contabilidad, cellRenderer: (p: any) => <div className="text-[10px] font-bold text-gray-600 uppercase tracking-tight h-full flex items-center">{p.value}</div> },
         {
             headerName: 'Digitado por',
             field: 'DigitadoPor',
@@ -249,7 +269,7 @@ export default function RadicadosImportacionPage() {
         { headerName: 'Fecha Creación', field: 'Created', width: 160, cellRenderer: (p: any) => <div className="text-[10px] font-bold text-gray-500 uppercase tracking-tight h-full flex items-center">{p.value ? new Date(p.value).toLocaleString() : "Sin fecha"}</div> },
         { headerName: 'C. Costos / Cuenta', field: 'centro_costos', width: 250, cellRenderer: (p: any) => <div className="text-[10px] font-bold text-gray-500 w-full h-full flex items-center">{p.value}</div> },
         { headerName: 'Observaciones', field: 'Observaciones', width: 300, cellRenderer: (p: any) => <div className="w-full text-xs font-medium text-gray-500 h-full flex items-center truncate" title={p.value}>{p.value || "Sin observaciones"}</div> }
-    ].map(col => ({ ...col, floatingFilter: showFilters }));
+    ].map((col: any) => ({ ...col, floatingFilter: col.filter === false ? false : showFilters }));
 
     return (
         <div className="flex h-screen bg-[#f8fafc] overflow-hidden font-sans">
@@ -375,6 +395,7 @@ export default function RadicadosImportacionPage() {
                                     defaultColDef={{
                                         sortable: true,
                                         filter: true,
+                                        floatingFilter: showFilters,
                                         resizable: true,
                                         suppressMovable: true,
                                         flex: 1,
