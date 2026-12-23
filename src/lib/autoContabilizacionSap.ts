@@ -1895,7 +1895,15 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
             return fallbackADraft(payload, 'Documento Soporte sin líneas de distribución válidas');
         }
 
-        const docSubtotal = linesTotal > 0 ? linesTotal : (Number(total) || 0);
+        const expectedTotal = Number(String(total || 0).replace(/[^0-9.-]/g, '')) || 0;
+        if (expectedTotal > 0 && Math.abs(linesTotal - expectedTotal) > 50) {
+            return fallbackADraft(
+                payload,
+                `Diferencia entre suma de distribuciones ($${Math.round(linesTotal)}) y valor total del Documento Soporte ($${Math.round(expectedTotal)})`
+            );
+        }
+
+        const docSubtotal = linesTotal > 0 ? linesTotal : expectedTotal;
 
         // Filtrar retenciones según reglas por cuenta (si existen), territorialidad ICA y base mínima (U_HBT_BasMin)
         const dsCostCenters = documentLines
