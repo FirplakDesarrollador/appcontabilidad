@@ -1370,26 +1370,28 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 expectedVat += (Number(line.LineTotal) * rate) / 100;
             }
 
-            // Si el XML no trajo bloque de IVA (ej. no responsable de IVA o servicio excluido),
-            // y el total del XML coincide con el subtotal (±$100), inferimos IVA = 0 y usamos IVADEX en las líneas.
+            // Si el XML/PDF indica IVA = 0 (o no trae bloque de IVA) y total_xml coincide con el subtotal (±$100),
+            // inferimos factura excluida/no responsable de IVA y asignamos IVADEX automáticamente en las líneas.
             let xmlIvaValue: number | null =
                 xmlMeta?.iva !== null && xmlMeta?.iva !== undefined ? Number(xmlMeta.iva) : null;
 
             const sumPendingCheck = pendingLines.reduce((acc, l) => acc + (Number(l.LineTotal) || 0), 0);
+            const totalXmlNum = xmlMeta?.total_xml !== null && xmlMeta?.total_xml !== undefined ? Number(xmlMeta.total_xml) : null;
+
             if (xmlIvaValue === null) {
-                const totalXmlNum = xmlMeta?.total_xml !== null && xmlMeta?.total_xml !== undefined ? Number(xmlMeta.total_xml) : null;
                 if (totalXmlNum !== null && Math.abs(totalXmlNum - sumPendingCheck) <= 100) {
                     xmlIvaValue = 0;
-                    if (expectedVat > 0) {
-                        for (const line of pendingLines) {
-                            line.TaxCode = 'IVADEX';
-                        }
-                        expectedVat = 0;
-                        console.log(`[AutoSAP] [${nroFactura}] Sin bloque IVA en XML y total_xml ($${totalXmlNum}) ≈ subtotal ($${sumPendingCheck}) → aplicando IVADEX.`);
-                    }
                 } else {
                     return fallbackADraft(payload, 'Sin valor de IVA en XML para validar impuestos');
                 }
+            }
+
+            if (xmlIvaValue === 0 && expectedVat > 0 && (totalXmlNum === null || Math.abs(totalXmlNum - sumPendingCheck) <= 100)) {
+                for (const line of pendingLines) {
+                    line.TaxCode = 'IVADEX';
+                }
+                expectedVat = 0;
+                console.log(`[AutoSAP] [${nroFactura}] Factura sin IVA (xmlIva=0, total_xml=${totalXmlNum ?? 'N/A'} ≈ subtotal=${sumPendingCheck}) → aplicando IVADEX.`);
             }
 
             if (Math.abs(expectedVat - xmlIvaValue) > 100) {
