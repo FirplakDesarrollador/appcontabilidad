@@ -1324,6 +1324,22 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 return fallbackADraft(payload, 'Sin líneas de distribución válidas');
             }
 
+            // Conservar decimales exactos del XML si las líneas solo difieren por redondeo de centavos (<= $1)
+            const xmlSubExact = xmlMeta?.subtotal != null ? Math.round(Number(xmlMeta.subtotal) * 100) / 100 : null;
+            if (xmlSubExact && xmlSubExact > 0) {
+                const sumPending = Math.round(pendingLines.reduce((acc, l) => acc + (Number(l.LineTotal) || 0), 0) * 100) / 100;
+                const centDiff = Math.round((xmlSubExact - sumPending) * 100) / 100;
+                if (Math.abs(centDiff) >= 0.01 && Math.abs(centDiff) <= 1.0) {
+                    const lastLine = pendingLines[pendingLines.length - 1];
+                    const adjustedVal = Math.round(((Number(lastLine.LineTotal) || 0) + centDiff) * 100) / 100;
+                    if (adjustedVal > 0) {
+                        lastLine.UnitPrice = adjustedVal;
+                        lastLine.LineTotal = adjustedVal;
+                        console.log(`[AutoSAP] [${nroFactura}] Ajustando centavos según subtotal XML exacto (${sumPending} → ${xmlSubExact}, diff ${centDiff > 0 ? '+' : ''}${centDiff})`);
+                    }
+                }
+            }
+
             // Consultar tarifas reales de los TaxCodes en SAP para validar contra el IVA del XML
             const tcFilter = Array.from(usedTaxCodes)
                 .map((c) => `Code eq '${c.replace(/'/g, "''")}'`)

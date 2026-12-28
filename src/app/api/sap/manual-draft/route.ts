@@ -263,15 +263,15 @@ export async function POST(req: NextRequest) {
                 if (distribuciones.length === 1) {
                     lineVal = totalInvoiceAmount;
                 } else if (idx === distribuciones.length - 1) {
-                    lineVal = remainingVal;
+                    lineVal = Math.round(remainingVal * 100) / 100;
                 } else {
                     const pct = Number(d.porcentaje);
                     if (pct > 0 && pct < 100) {
-                        lineVal = Math.round((pct / 100) * totalInvoiceAmount);
+                        lineVal = Math.round(((pct / 100) * totalInvoiceAmount) * 100) / 100;
                     } else {
-                        lineVal = Math.round(totalInvoiceAmount / distribuciones.length);
+                        lineVal = Math.round((totalInvoiceAmount / distribuciones.length) * 100) / 100;
                     }
-                    remainingVal -= lineVal;
+                    remainingVal = Math.round((remainingVal - lineVal) * 100) / 100;
                 }
                 return {
                     ...d,
