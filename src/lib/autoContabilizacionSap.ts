@@ -1186,6 +1186,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
         const documentLines: any[] = [];
         const documentAdditionalExpenses: any[] = [];
         const invoiceSubtotal = Number(total) || Number(xmlMeta?.subtotal) || 0;
+        let sapGrossExpected: number | null = null;
 
         if (isCuentaPuente) {
             const entradas = normalizarEntradasMercancia(entradasMercancia);
@@ -1194,6 +1195,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             }
 
             let sumEntriesSubtotal = 0;
+            let sumEntriesGross = 0;
             for (const ent of entradas) {
                 let docEntryToUse = ent.docEntry;
                 if (!docEntryToUse && ent.docNum) {
@@ -1224,6 +1226,7 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 }
 
                 sumEntriesSubtotal += (Number(pdnRes.data.DocTotal) || 0) - (Number(pdnRes.data.VatSum) || 0);
+                sumEntriesGross += Number(pdnRes.data.DocTotal) || 0;
                 for (const line of openLines) {
                     documentLines.push({
                         BaseType: 20,
@@ -1260,13 +1263,14 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 }
             }
 
-            // Regla confirmada: si el valor de la Cuenta Puente difiere del de la Entrada IR → preliminar
-            if (Math.abs(sumEntriesSubtotal - invoiceSubtotal) > 50) {
+            // Regla confirmada: si el valor de la Cuenta Puente difiere del de la Entrada IR (> $100) → preliminar
+            if (Math.abs(sumEntriesSubtotal - invoiceSubtotal) > 100) {
                 return fallbackADraft(
                     payload,
                     `Subtotal factura (${invoiceSubtotal}) difiere del subtotal de la(s) entrada(s) IR (${Math.round(sumEntriesSubtotal)})`
                 );
             }
+            sapGrossExpected = Math.round(sumEntriesGross * 100) / 100;
         } else {
             // Gastos / Servicios: mapear contra Articulos y validar IVA exacto contra datosXml.iva
             const [articulosRes, ccRes] = await Promise.all([
@@ -1380,13 +1384,15 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 }
             }
 
-            if (Math.abs(expectedVat - xmlIvaValue) > 50) {
+            if (Math.abs(expectedVat - xmlIvaValue) > 100) {
                 return fallbackADraft(
                     payload,
                     `IVA del XML ($${xmlIvaValue}) no coincide con el calculado por TaxCode ($${Math.round(expectedVat)})`
                 );
             }
 
+            const sumPendingFinal = pendingLines.reduce((acc, l) => acc + (Number(l.LineTotal) || 0), 0);
+            sapGrossExpected = Math.round((sumPendingFinal + expectedVat) * 100) / 100;
             documentLines.push(...pendingLines);
         }
 
@@ -1407,6 +1413,22 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             Series: -1,
             HandWritten: 'tYES',
         };
+
+        // Aplicar redondeo automático en SAP si la diferencia contra el total del XML está dentro de ±$100
+        const xmlTotalExact =
+            xmlMeta?.total_xml !== null && xmlMeta?.total_xml !== undefined && Number(xmlMeta.total_xml) > 0
+                ? Math.round(Number(xmlMeta.total_xml) * 100) / 100
+                : null;
+        if (sapGrossExpected !== null && xmlTotalExact !== null) {
+            const roundingDiff = Math.round((xmlTotalExact - sapGrossExpected) * 100) / 100;
+            if (Math.abs(roundingDiff) >= 0.01 && Math.abs(roundingDiff) <= 100) {
+                invoiceBody.Rounding = 'tYES';
+                invoiceBody.RoundingDiffAmount = roundingDiff;
+                console.log(
+                    `[AutoSAP] [${nroFactura}] Aplicando redondeo SAP (${roundingDiff > 0 ? '+' : ''}${roundingDiff}): SAP=${sapGrossExpected} → XML=${xmlTotalExact}`
+                );
+            }
+        }
 
         const consecutivoValue = consecutivo
             ? parseInt(String(consecutivo), 10)
