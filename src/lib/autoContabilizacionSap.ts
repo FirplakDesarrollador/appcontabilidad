@@ -1471,14 +1471,29 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                         const subBase = wtCustomBaseMap.get(WTCode) || invoiceSubtotal;
                         const rate = wtRateMap.get(WTCode) || 0;
                         const wtAmt = Math.round(((subBase * rate) / 100) * 100) / 100;
+                        const hbtBaseRet = WTCode === 'RST' && xmlMeta?.iva != null && Number(xmlMeta.iva) > 0
+                            ? Math.round(Number(xmlMeta.iva) * 100) / 100
+                            : Math.round(subBase * 100) / 100;
                         return {
                             WTCode,
                             TaxableAmount: wtAmt,
                             WTAmount: wtAmt,
+                            U_HBT_BaseRet: hbtBaseRet,
+                            U_HBT_TipoCalculoRet: 'A',
                         };
                     });
                 } else {
-                    invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => ({ WTCode }));
+                    invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => {
+                        const subBase = wtCustomBaseMap.get(WTCode) || invoiceSubtotal;
+                        const hbtBaseRet = WTCode === 'RST' && xmlMeta?.iva != null && Number(xmlMeta.iva) > 0
+                            ? Math.round(Number(xmlMeta.iva) * 100) / 100
+                            : Math.round(subBase * 100) / 100;
+                        return {
+                            WTCode,
+                            U_HBT_BaseRet: hbtBaseRet,
+                            U_HBT_TipoCalculoRet: 'A',
+                        };
+                    });
                 }
             }
         } else {
@@ -1511,7 +1526,16 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             }
 
             if (wtCodesAplicables.length > 0) {
-                invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => ({ WTCode }));
+                invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => {
+                    const hbtBaseRet = WTCode === 'RST' && xmlMeta?.iva != null && Number(xmlMeta.iva) > 0
+                        ? Math.round(Number(xmlMeta.iva) * 100) / 100
+                        : Math.round(invoiceSubtotal * 100) / 100;
+                    return {
+                        WTCode,
+                        U_HBT_BaseRet: hbtBaseRet,
+                        U_HBT_TipoCalculoRet: 'A',
+                    };
+                });
             }
         }
 
@@ -2020,10 +2044,16 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
                         WTCode,
                         TaxableAmount: wtAmt,
                         WTAmount: wtAmt,
+                        U_HBT_BaseRet: Math.round(subBase * 100) / 100,
+                        U_HBT_TipoCalculoRet: 'A',
                     };
                 });
             } else {
-                invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => ({ WTCode }));
+                invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => ({
+                    WTCode,
+                    U_HBT_BaseRet: Math.round((wtCustomBaseMap.get(WTCode) || docSubtotal) * 100) / 100,
+                    U_HBT_TipoCalculoRet: 'A',
+                }));
             }
         }
 
