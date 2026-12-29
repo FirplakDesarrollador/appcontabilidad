@@ -14,6 +14,7 @@ import {
 } from '@/lib/cuentaPuente';
 import { fetchSharePointFileByDirectUrl } from '@/lib/sharepoint';
 import { PdfReader } from 'pdfreader';
+import * as XLSX from 'xlsx';
 
 export interface DatosXmlFactura {
     fecha_emision?: string | null;
@@ -368,10 +369,56 @@ function detectarMimeTypeArchivo(buf: Buffer, rawUrl: string): string {
         return 'image/webp';
     }
     const lowerUrl = rawUrl.toLowerCase();
+    // Excel (.xlsx ZIP signature PK\x03\x04 o .xls OLE2 signature D0 CF 11 E0)
+    const isZip = buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
+    const isOle2 = buf.length >= 4 && buf[0] === 0xd0 && buf[1] === 0xcf && buf[2] === 0x11 && buf[3] === 0xe0;
+    if (lowerUrl.includes('.xlsx') || lowerUrl.includes('.xlsm') || (isZip && !lowerUrl.includes('.pdf'))) {
+        return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    }
+    if (lowerUrl.includes('.xls') || isOle2) {
+        return 'application/vnd.ms-excel';
+    }
     if (lowerUrl.includes('.png')) return 'image/png';
     if (lowerUrl.includes('.jpg') || lowerUrl.includes('.jpeg')) return 'image/jpeg';
     if (lowerUrl.includes('.webp')) return 'image/webp';
     return 'application/pdf';
+}
+
+function extraerTextoDeExcel(fileBuffer: Buffer): string {
+    try {
+        const wb = XLSX.read(fileBuffer, { type: 'buffer', cellDates: true });
+        const sections: string[] = [];
+        const maxSheets = Math.min(wb.SheetNames.length, 6);
+        for (let i = 0; i < maxSheets; i++) {
+            const name = wb.SheetNames[i];
+            const ws = wb.Sheets[name];
+            if (!ws) continue;
+            const rows = XLSX.utils.sheet_to_json<any[]>(ws, { header: 1, raw: true, defval: '' });
+            const lines: string[] = [];
+            for (const row of rows) {
+                if (!Array.isArray(row)) continue;
+                const formatted = row
+                    .map((cell) => {
+                        if (cell === null || cell === undefined || cell === '') return '';
+                        if (cell instanceof Date && !isNaN(cell.getTime())) {
+                            return cell.toISOString().slice(0, 10);
+                        }
+                        return String(cell).replace(/\s+/g, ' ').trim();
+                    });
+                if (formatted.some((v) => v !== '')) {
+                    lines.push(formatted.join(' | '));
+                }
+                if (lines.length >= 160) break;
+            }
+            if (lines.length > 0) {
+                sections.push(`=== HOJA: ${name} ===\n${lines.join('\n')}`);
+            }
+        }
+        return sections.join('\n\n').slice(0, 28000);
+    } catch (err: any) {
+        console.warn('[AutoSAP] Error extrayendo texto de Excel:', err?.message || err);
+        return '';
+    }
 }
 
 /**
@@ -429,18 +476,34 @@ async function extraerDatosConGeminiVision(
         '- es_nota_credito: true únicamente si el documento es una Nota Crédito (título "Nota Crédito", "Nota de Crédito", prefijo NC/NCCP); false si es factura o documento equivalente.',
     ].join('\n');
 
+    const isExcel =
+        mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+        mimeType === 'application/vnd.ms-excel';
+
+    let contentParts: any[];
+    if (isExcel) {
+        const excelText = extraerTextoDeExcel(fileBuffer);
+        if (!excelText.trim()) {
+            console.warn(`[AutoSAP] Excel vacío o ilegible para ID ${itemId}`);
+            return null;
+        }
+        contentParts = [{ text: `${prompt}\n\n--- CONTENIDO DEL ARCHIVO EXCEL ---\n${excelText}` }];
+    } else {
+        contentParts = [
+            {
+                inline_data: {
+                    mime_type: mimeType,
+                    data: fileBuffer.toString('base64'),
+                },
+            },
+            { text: prompt },
+        ];
+    }
+
     const requestBody = JSON.stringify({
         contents: [
             {
-                parts: [
-                    {
-                        inline_data: {
-                            mime_type: mimeType,
-                            data: fileBuffer.toString('base64'),
-                        },
-                    },
-                    { text: prompt },
-                ],
+                parts: contentParts,
             },
         ],
         generationConfig: {
