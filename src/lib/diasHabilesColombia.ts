@@ -72,3 +72,17 @@ export function ultimoDiaDelMes(fecha: string): string {
 export function esCierreDeMes(fecha: string, cantidad: number): boolean {
     return esDiaHabil(fecha) && diasHabilesTranscurridos(fecha, ultimoDiaDelMes(fecha)) < cantidad;
 }
+
+/** Fecha que queda `cantidad` días hábiles después de `desde`. */
+export function sumarDiasHabiles(desde: string, cantidad: number): string {
+    let d = aUtc(desde);
+    for (let n = 0; n < cantidad;) {
+        d = sumarDias(d, 1);
+        if (esDiaHabil(aTexto(d))) n++;
+    }
+    return aTexto(d);
+}
+
+export function diasCalendarioTranscurridos(desde: string, hasta: string): number {
+    return Math.round((aUtc(hasta).getTime() - aUtc(desde).getTime()) / DIA_MS);
+}
