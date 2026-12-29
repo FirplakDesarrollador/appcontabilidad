@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { APP_BASE_URL, asignarCorreos, DIAS_HABILES_CIERRE, DIAS_HABILES_LIMITE, enlacePendientes, escaparHtml, obtenerPendientes, type Pendiente } from '@/lib/aprobacionesPendientes';
+import { APP_BASE_URL, asignarCorreos, DIAS_HABILES_CIERRE, DIAS_HABILES_LIMITE, escaparHtml, obtenerPendientes, type Pendiente } from '@/lib/aprobacionesPendientes';
 import { esCierreDeMes, esDiaHabil, fechaBogota, ultimoDiaDelMes } from '@/lib/diasHabilesColombia';
 import { getGraphClient } from '@/lib/sharepoint';
 
@@ -92,11 +92,8 @@ export async function GET(req: Request) {
         }));
         personas.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
 
-        const verPendientes = (items: Pendiente[]) => {
-            const enlace = enlacePendientes(items);
-            return enlace ? ` - <a href="${escaparHtml(enlace)}">Ver pendientes</a>` : '';
-        };
-        const lineas = personas.map(p => `<strong>${escaparHtml(p.nombre)}:</strong> ${resumirPersona(p.items)}${verPendientes(p.items)}`);
+        // Sin enlaces de aprobación: el canal lo ven personas que no son las responsables.
+        const lineas = personas.map(p => `<strong>${escaparHtml(p.nombre)}:</strong> ${resumirPersona(p.items)}`);
         if (sinResponsable.length) {
             lineas.push(`<strong>Sin responsable asignado:</strong> ${sinResponsable.map(p => escaparHtml(`${p.tipo} ${p.numero}`)).join(', ')}`);
         }
