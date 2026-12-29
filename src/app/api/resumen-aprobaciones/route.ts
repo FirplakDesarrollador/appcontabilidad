@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { APP_BASE_URL, asignarCorreos, DIAS_HABILES_CIERRE, DIAS_HABILES_LIMITE, escaparHtml, obtenerPendientes, type Pendiente } from '@/lib/aprobacionesPendientes';
+import { APP_BASE_URL, asignarCorreos, DIAS_HABILES_CIERRE, DIAS_HABILES_LIMITE, enlacePendientes, escaparHtml, obtenerPendientes, type Pendiente } from '@/lib/aprobacionesPendientes';
 import { esCierreDeMes, esDiaHabil, fechaBogota, ultimoDiaDelMes } from '@/lib/diasHabilesColombia';
 import { getGraphClient } from '@/lib/sharepoint';
 
@@ -43,7 +43,6 @@ function construirMensaje(lineas: string[], total: number, vencidos: number, hoy
         subject: cierre ? 'URGENTE - Cierre de mes: aprobación de facturas' : 'Aprobación de facturas',
         html: intro
             + `<ul>${lineas.map(l => `<li>${l}</li>`).join('')}</ul>`
-            + `<p><a href="${escaparHtml(APP_BASE_URL)}">Ingresar a Contabilidad App</a></p>`
             + '<p><strong>Recuerden:</strong></p><ul>'
             + `<li>El único correo para la recepción de facturas electrónicas es <strong>${CORREO_FACTURAS}</strong>.</li>`
             + `<li>Los documentos soporte se deben montar en este enlace: <a href="${escaparHtml(APP_BASE_URL)}/externo/documento-soporte">${escaparHtml(APP_BASE_URL)}/externo/documento-soporte</a></li></ul>`,
@@ -93,7 +92,11 @@ export async function GET(req: Request) {
         }));
         personas.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
 
-        const lineas = personas.map(p => `<strong>${escaparHtml(p.nombre)}:</strong> ${resumirPersona(p.items)}`);
+        const verPendientes = (items: Pendiente[]) => {
+            const enlace = enlacePendientes(items);
+            return enlace ? ` - <a href="${escaparHtml(enlace)}">Ver pendientes</a>` : '';
+        };
+        const lineas = personas.map(p => `<strong>${escaparHtml(p.nombre)}:</strong> ${resumirPersona(p.items)}${verPendientes(p.items)}`);
         if (sinResponsable.length) {
             lineas.push(`<strong>Sin responsable asignado:</strong> ${sinResponsable.map(p => escaparHtml(`${p.tipo} ${p.numero}`)).join(', ')}`);
         }

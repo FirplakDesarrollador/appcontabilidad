@@ -37,6 +37,19 @@ const correoValido = (s?: string | null) => {
 export const escaparHtml = (s: string) =>
     s.replace(/&amp;/g, '&').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+/**
+ * Enlace a la lista de pendientes de una persona, o null si no hay nombre. Esa página busca por nombre, y a veces
+ * la misma persona está registrada de dos formas: se usan las palabras comunes para que aparezcan todos sus documentos.
+ */
+export function enlacePendientes(items: Pendiente[]): string | null {
+    const nombres = [...new Set(items.map(p => p.responsable).filter(Boolean))];
+    if (!nombres.length) return null;
+    const otros = nombres.slice(1).map(n => normalizar(n).split(' '));
+    const comunes = nombres[0].split(/\s+/).filter(palabra => otros.every(o => o.includes(normalizar(palabra))));
+    const responsable = comunes.length >= 2 ? comunes.join(' ') : nombres[0];
+    return `${APP_BASE_URL}/externo/pendientes?responsable=${encodeURIComponent(responsable)}`;
+}
+
 /** Todos los documentos por aprobar, del más antiguo al más reciente. */
 export async function obtenerPendientes(hoy: string): Promise<Pendiente[]> {
     const [facturas, documentos, viventta] = await Promise.all([

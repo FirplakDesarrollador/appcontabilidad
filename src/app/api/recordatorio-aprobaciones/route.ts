@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { APP_BASE_URL, asignarCorreos, DIAS_HABILES_CIERRE, DIAS_HABILES_LIMITE, escaparHtml, obtenerPendientes, type Pendiente } from '@/lib/aprobacionesPendientes';
+import { asignarCorreos, DIAS_HABILES_CIERRE, DIAS_HABILES_LIMITE, enlacePendientes, escaparHtml, obtenerPendientes, type Pendiente } from '@/lib/aprobacionesPendientes';
 import { esCierreDeMes, esDiaHabil, fechaBogota, ultimoDiaDelMes } from '@/lib/diasHabilesColombia';
 
 export const dynamic = 'force-dynamic';
@@ -17,7 +17,7 @@ function construirMensaje(nombre: string, items: Pendiente[], hoy: string): stri
         `<li><a href="${escaparHtml(p.url)}">${p.tipo} ${escaparHtml(p.numero)}</a> - ${escaparHtml(p.proveedor)} (${textoDias(p.dias)})</li>`
     ).join('');
     const restantes = items.length - MAX_DOCUMENTOS_POR_MENSAJE;
-    const enlace = `${APP_BASE_URL}/externo/pendientes?responsable=${encodeURIComponent(nombre)}`;
+    const enlace = enlacePendientes(items);
     const cantidad = items.length === 1 ? '1 documento' : `${items.length} documentos`;
     const finDeMes = new Intl.DateTimeFormat('es-CO', { timeZone: 'UTC', day: 'numeric', month: 'long' })
         .format(new Date(`${ultimoDiaDelMes(hoy)}T00:00:00Z`));
@@ -28,7 +28,7 @@ function construirMensaje(nombre: string, items: Pendiente[], hoy: string): stri
     return urgente + `<p>Hola ${primerNombre}, buenos días. Tienes ${cantidad} ${cierre ? '' : `con más de ${DIAS_HABILES_LIMITE} días hábiles `}por aprobar:</p>`
         + `<ul>${filas}</ul>`
         + (restantes > 0 ? `<p>Y ${restantes} más.</p>` : '')
-        + `<p><a href="${escaparHtml(enlace)}">Ver todos mis pendientes</a></p>`;
+        + (enlace ? `<p><a href="${escaparHtml(enlace)}">Ver todos mis pendientes</a></p>` : '');
 }
 
 /**
