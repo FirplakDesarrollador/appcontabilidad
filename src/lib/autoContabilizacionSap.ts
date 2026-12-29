@@ -105,6 +105,32 @@ function esIcaTerritorialAplicable(wtCode: string, costCenters: string[]): boole
     return true;
 }
 
+/**
+ * Para retenciones de ICA territoriales (ICB* Bogotá → GV-FHBOG, ICC* Cali → GV-FHCAL),
+ * calcula la sub-base sumando ÚNICAMENTE las líneas cuyo centro de costos corresponde al municipio.
+ * Retorna null si la retención NO es territorial (aplica sobre la base total del documento).
+ */
+function calcularSubBaseIcaTerritorial(wtCode: string, lines: any[]): number | null {
+    const c = String(wtCode || '').trim().toUpperCase();
+    let prefix = '';
+    if (c.startsWith('ICB')) {
+        prefix = 'GV-FHBOG';
+    } else if (c.startsWith('ICC')) {
+        prefix = 'GV-FHCAL';
+    } else {
+        return null;
+    }
+
+    let subBase = 0;
+    for (const line of lines || []) {
+        const cc = String(line?.CostingCode || line?.U_CentroCostos || '').trim().toUpperCase();
+        if (cc === prefix || cc.startsWith(prefix)) {
+            subBase += Number(line?.LineTotal) || 0;
+        }
+    }
+    return Math.round(subBase * 100) / 100;
+}
+
 async function proveedorHabilitadoAutoContabilizacion(nit: string): Promise<boolean> {
     const cleanBase = String(nit || '').split('-')[0].replace(/\D/g, '');
     if (!cleanBase) return false;
@@ -1505,12 +1531,24 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
                 .filter(Boolean);
 
             wtCodesAplicables = activeWtCodes.filter((code) => {
-                if (!esIcaTerritorialAplicable(code, invoiceCostCenters)) {
-                    console.log(`[AutoSAP] [${nroFactura}] Omitiendo ${code} por territorialidad (CCs=${invoiceCostCenters.join(',') || 'N/A'})`);
-                    return false;
+                const terrSubBase = calcularSubBaseIcaTerritorial(code, documentLines);
+                if (terrSubBase !== null) {
+                    if (terrSubBase <= 0) {
+                        console.log(`[AutoSAP] [${nroFactura}] Omitiendo ${code} por territorialidad (CCs=${invoiceCostCenters.join(',') || 'N/A'})`);
+                        return false;
+                    }
+                    const baseMin = wtBaseMinMap.get(code) || 0;
+                    if (baseMin > 0 && terrSubBase < baseMin) {
+                        console.log(`[AutoSAP] [${nroFactura}] Omitiendo ${code}: sub-base territorial ($${terrSubBase}) < base mínima ($${baseMin})`);
+                        return false;
+                    }
+                    wtCustomBaseMap.set(code, terrSubBase);
+                    return true;
                 }
                 const baseMin = wtBaseMinMap.get(code) || 0;
-                return baseMin <= 0 || invoiceSubtotal >= baseMin;
+                if (baseMin > 0 && invoiceSubtotal < baseMin) return false;
+                wtCustomBaseMap.set(code, Math.round(invoiceSubtotal * 100) / 100);
+                return true;
             });
 
             // Coherencia tributaria: no aplicar retención de compras sobre cuentas de servicios/honorarios
@@ -1526,16 +1564,38 @@ export async function procesarContabilizacionOSapDraft(payload: AutoSapPayload):
             }
 
             if (wtCodesAplicables.length > 0) {
-                invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => {
-                    const hbtBaseRet = WTCode === 'RST' && xmlMeta?.iva != null && Number(xmlMeta.iva) > 0
-                        ? Math.round(Number(xmlMeta.iva) * 100) / 100
-                        : Math.round(invoiceSubtotal * 100) / 100;
-                    return {
-                        WTCode,
-                        U_HBT_BaseRet: hbtBaseRet,
-                        U_HBT_TipoCalculoRet: 'A',
-                    };
-                });
+                const hasPartialBases = wtCodesAplicables.some(
+                    (code) => Math.abs((wtCustomBaseMap.get(code) ?? invoiceSubtotal) - invoiceSubtotal) > 5
+                );
+                if (hasPartialBases) {
+                    invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => {
+                        const subBase = wtCustomBaseMap.get(WTCode) ?? invoiceSubtotal;
+                        const hbtBaseRet = WTCode === 'RST' && xmlMeta?.iva != null && Number(xmlMeta.iva) > 0
+                            ? Math.round(Number(xmlMeta.iva) * 100) / 100
+                            : Math.round(subBase * 100) / 100;
+                        const rate = wtRateMap.get(WTCode) || 0;
+                        const wtAmt = Math.round(((hbtBaseRet * rate) / 100) * 100) / 100;
+                        return {
+                            WTCode,
+                            TaxableAmount: wtAmt,
+                            WTAmount: wtAmt,
+                            U_HBT_BaseRet: hbtBaseRet,
+                            U_HBT_TipoCalculoRet: 'A',
+                        };
+                    });
+                } else {
+                    invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => {
+                        const subBase = wtCustomBaseMap.get(WTCode) ?? invoiceSubtotal;
+                        const hbtBaseRet = WTCode === 'RST' && xmlMeta?.iva != null && Number(xmlMeta.iva) > 0
+                            ? Math.round(Number(xmlMeta.iva) * 100) / 100
+                            : Math.round(subBase * 100) / 100;
+                        return {
+                            WTCode,
+                            U_HBT_BaseRet: hbtBaseRet,
+                            U_HBT_TipoCalculoRet: 'A',
+                        };
+                    });
+                }
             }
         }
 
@@ -1994,12 +2054,24 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
             }
         } else {
             wtCodesAplicables = activeWtCodes.filter((code) => {
-                if (!esIcaTerritorialAplicable(code, dsCostCenters)) {
-                    console.log(`[AutoSAP-DS] [ID ${itemId}] Omitiendo ${code} por territorialidad (CCs=${dsCostCenters.join(',') || 'N/A'})`);
-                    return false;
+                const terrSubBase = calcularSubBaseIcaTerritorial(code, documentLines);
+                if (terrSubBase !== null) {
+                    if (terrSubBase <= 0) {
+                        console.log(`[AutoSAP-DS] [ID ${itemId}] Omitiendo ${code} por territorialidad (CCs=${dsCostCenters.join(',') || 'N/A'})`);
+                        return false;
+                    }
+                    const baseMin = wtBaseMinMap.get(code) || 0;
+                    if (baseMin > 0 && terrSubBase < baseMin) {
+                        console.log(`[AutoSAP-DS] [ID ${itemId}] Omitiendo ${code}: sub-base territorial ($${terrSubBase}) < base mínima ($${baseMin})`);
+                        return false;
+                    }
+                    wtCustomBaseMap.set(code, terrSubBase);
+                    return true;
                 }
                 const baseMin = wtBaseMinMap.get(code) || 0;
-                return baseMin <= 0 || docSubtotal >= baseMin;
+                if (baseMin > 0 && docSubtotal < baseMin) return false;
+                wtCustomBaseMap.set(code, Math.round(docSubtotal * 100) / 100);
+                return true;
             });
         }
 
@@ -2032,12 +2104,12 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
         };
 
         if (wtCodesAplicables.length > 0) {
-            const hasPartialBases = usaReglasPorCuenta && wtCodesAplicables.some(
-                (code) => Math.abs((wtCustomBaseMap.get(code) || 0) - docSubtotal) > 5
+            const hasPartialBases = wtCodesAplicables.some(
+                (code) => Math.abs((wtCustomBaseMap.get(code) ?? docSubtotal) - docSubtotal) > 5
             );
             if (hasPartialBases) {
                 invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => {
-                    const subBase = wtCustomBaseMap.get(WTCode) || docSubtotal;
+                    const subBase = wtCustomBaseMap.get(WTCode) ?? docSubtotal;
                     const rate = wtRateMap.get(WTCode) || 0;
                     const wtAmt = Math.round(((subBase * rate) / 100) * 100) / 100;
                     return {
@@ -2051,7 +2123,7 @@ export async function procesarDocumentoSoporteOSapDraft(payload: AutoSapPayload)
             } else {
                 invoiceBody.WithholdingTaxDataCollection = wtCodesAplicables.map((WTCode) => ({
                     WTCode,
-                    U_HBT_BaseRet: Math.round((wtCustomBaseMap.get(WTCode) || docSubtotal) * 100) / 100,
+                    U_HBT_BaseRet: Math.round((wtCustomBaseMap.get(WTCode) ?? docSubtotal) * 100) / 100,
                     U_HBT_TipoCalculoRet: 'A',
                 }));
             }
