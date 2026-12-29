@@ -61,3 +61,14 @@ export function diasHabilesTranscurridos(desde: string, hasta: string): number {
     }
     return total;
 }
+
+/** Último día calendario del mes de `fecha`. */
+export function ultimoDiaDelMes(fecha: string): string {
+    const d = aUtc(fecha);
+    return aTexto(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)));
+}
+
+/** True si `fecha` es uno de los últimos `cantidad` días hábiles de su mes. */
+export function esCierreDeMes(fecha: string, cantidad: number): boolean {
+    return esDiaHabil(fecha) && diasHabilesTranscurridos(fecha, ultimoDiaDelMes(fecha)) < cantidad;
+}

@@ -1,13 +1,16 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { getGraphClient, getCachedSiteId, getCachedUserDirectory } from '@/lib/sharepoint';
-import { diasHabilesTranscurridos, esDiaHabil, fechaBogota } from '@/lib/diasHabilesColombia';
+import { diasHabilesTranscurridos, esCierreDeMes, esDiaHabil, fechaBogota, ultimoDiaDelMes } from '@/lib/diasHabilesColombia';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
 // Se envía lo que lleve MÁS de este número de días hábiles por aprobar.
 const DIAS_HABILES_LIMITE = 2;
+// En los últimos días hábiles del mes el mensaje es urgente e incluye todos los pendientes, sin importar los días.
+// Solo avisa: el rechazo lo hace Contabilidad manualmente.
+const DIAS_HABILES_CIERRE = 3;
 const MAX_DOCUMENTOS_POR_MENSAJE = 15;
 const ESTADOS_PENDIENTES = ['Por Aprobar', 'Pendiente'];
 const APP_BASE_URL = process.env.NEXT_PUBLIC_APP_URL || 'https://appcontabilidad.vercel.app';
@@ -30,8 +33,9 @@ const correoValido = (s?: string | null) => {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo) ? correo : null;
 };
 
+// Algunos nombres vienen del XML ya escapados ("A &amp; B"); se normalizan para no escapar dos veces.
 const escaparHtml = (s: string) =>
-    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    s.replace(/&amp;/g, '&').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 async function obtenerPendientes(hoy: string): Promise<Pendiente[]> {
     const [facturas, documentos, viventta] = await Promise.all([
@@ -81,22 +85,31 @@ async function obtenerPendientes(hoy: string): Promise<Pendiente[]> {
             correo: correoValido(v.Responsable_email),
         })),
     ];
-    return todos.filter(p => p.dias > DIAS_HABILES_LIMITE).sort((a, b) => b.dias - a.dias);
+    const cierre = esCierreDeMes(hoy, DIAS_HABILES_CIERRE);
+    return todos.filter(p => cierre || p.dias > DIAS_HABILES_LIMITE).sort((a, b) => b.dias - a.dias);
 }
 
-function construirMensaje(nombre: string, items: Pendiente[]): string {
+const textoDias = (dias: number) =>
+    dias <= 0 ? 'nuevo' : dias === 1 ? '1 día hábil' : `${dias} días hábiles`;
+
+function construirMensaje(nombre: string, items: Pendiente[], hoy: string): string {
     const primerNombre = escaparHtml(nombre.split(' ')[0] || '');
     const filas = items.slice(0, MAX_DOCUMENTOS_POR_MENSAJE).map(p =>
-        `<li><a href="${escaparHtml(p.url)}">${p.tipo} ${escaparHtml(p.numero)}</a> - ${escaparHtml(p.proveedor)} (${p.dias} días hábiles)</li>`
+        `<li><a href="${escaparHtml(p.url)}">${p.tipo} ${escaparHtml(p.numero)}</a> - ${escaparHtml(p.proveedor)} (${textoDias(p.dias)})</li>`
     ).join('');
     const restantes = items.length - MAX_DOCUMENTOS_POR_MENSAJE;
     const enlace = `${APP_BASE_URL}/externo/pendientes?responsable=${encodeURIComponent(nombre)}`;
     const cantidad = items.length === 1 ? '1 documento' : `${items.length} documentos`;
-    return `<p>Hola ${primerNombre}, buenos días. Tienes ${cantidad} con más de ${DIAS_HABILES_LIMITE} días hábiles por aprobar:</p>`
+    const finDeMes = new Intl.DateTimeFormat('es-CO', { timeZone: 'UTC', day: 'numeric', month: 'long' })
+        .format(new Date(`${ultimoDiaDelMes(hoy)}T00:00:00Z`));
+    const cierre = esCierreDeMes(hoy, DIAS_HABILES_CIERRE);
+    const urgente = cierre
+        ? `<p><strong>URGENTE - Cierre de mes:</strong> necesitamos tu aprobación lo antes posible. Los documentos que no estén aprobados pasarán a ser rechazados el ${finDeMes}, último día del mes.</p>`
+        : '';
+    return urgente + `<p>Hola ${primerNombre}, buenos días. Tienes ${cantidad} ${cierre ? '' : `con más de ${DIAS_HABILES_LIMITE} días hábiles `}por aprobar:</p>`
         + `<ul>${filas}</ul>`
         + (restantes > 0 ? `<p>Y ${restantes} más.</p>` : '')
-        + `<p><a href="${escaparHtml(enlace)}">Ver todos mis pendientes</a></p>`
-        + `<p><em>Recordatorio automático de Contabilidad.</em></p>`;
+        + `<p><a href="${escaparHtml(enlace)}">Ver todos mis pendientes</a></p>`;
 }
 
 /**
@@ -148,7 +161,7 @@ export async function GET(req: Request) {
             correo,
             nombre,
             documentos: items.length,
-            html: construirMensaje(nombre, items),
+            html: construirMensaje(nombre, items, hoy),
         }));
         if (sinCorreo.length) console.warn('[Recordatorio] Sin correo:', JSON.stringify(sinCorreo));
         return NextResponse.json({ hoy, diaHabil: true, totalDocumentos: pendientes.length, mensajes, sinCorreo });
