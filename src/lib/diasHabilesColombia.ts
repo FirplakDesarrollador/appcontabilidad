@@ -73,6 +73,13 @@ export function esCierreDeMes(fecha: string, cantidad: number): boolean {
     return esDiaHabil(fecha) && diasHabilesTranscurridos(fecha, ultimoDiaDelMes(fecha)) < cantidad;
 }
 
+/** True si es el lunes, o el siguiente día hábil cuando el lunes es festivo. */
+export function esPrimerDiaHabilDeLaSemana(fecha: string): boolean {
+    const d = aUtc(fecha);
+    const domingo = aTexto(sumarDias(d, -d.getUTCDay()));
+    return esDiaHabil(fecha) && diasHabilesTranscurridos(domingo, fecha) === 1;
+}
+
 /** Fecha que queda `cantidad` días hábiles después de `desde`. */
 export function sumarDiasHabiles(desde: string, cantidad: number): string {
     let d = aUtc(desde);

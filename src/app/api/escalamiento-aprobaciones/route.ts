@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { asignarCorreos, obtenerPendientes } from '@/lib/aprobacionesPendientes';
-import { esDiaHabil, fechaBogota } from '@/lib/diasHabilesColombia';
+import { esDiaHabil, esPrimerDiaHabilDeLaSemana, fechaBogota } from '@/lib/diasHabilesColombia';
 import { procesarEscalamiento } from '@/lib/escalamientoAprobaciones';
 import { getGraphClient } from '@/lib/sharepoint';
 
@@ -15,6 +15,7 @@ const BUCKET_ID = 'Spd86YnwQ0ejdEQH_RfB0mQAOdZ-';
 /**
  * Crea y escala las tareas de Planner de documentos con más de 7 días por aprobar y devuelve los
  * avisos de Teams, que envía una tarea programada de Claude. ?simular=1 no escribe nada.
+ * ?semanal=1 solo procesa el primer día hábil de la semana (el lunes, o el martes si el lunes es festivo).
  */
 export async function POST(req: Request) {
     const secreto = process.env.RECORDATORIO_SECRET;
@@ -22,10 +23,12 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     try {
-        const simular = new URL(req.url).searchParams.get('simular') === '1';
+        const params = new URL(req.url).searchParams;
+        const simular = params.get('simular') === '1';
         const hoy = fechaBogota(new Date());
-        if (!esDiaHabil(hoy)) {
-            return NextResponse.json({ hoy, diaHabil: false, simular, resumen: {}, mensajes: [], sinCorreo: [], errores: [], avisos: [] });
+        const diaHabil = esDiaHabil(hoy);
+        if (!diaHabil || (params.get('semanal') === '1' && !esPrimerDiaHabilDeLaSemana(hoy))) {
+            return NextResponse.json({ hoy, diaHabil, simular, resumen: {}, mensajes: [], sinCorreo: [], errores: [], avisos: [] });
         }
         const pendientes = await obtenerPendientes(hoy);
         const { conCorreo, sinCorreo } = await asignarCorreos(pendientes);
