@@ -1,15 +1,10 @@
 import { NextResponse } from 'next/server';
-import { APP_BASE_URL, asignarCorreos, escaparHtml, obtenerPendientes, type Pendiente } from '@/lib/aprobacionesPendientes';
+import { APP_BASE_URL, asignarCorreos, DIAS_HABILES_CIERRE, DIAS_HABILES_LIMITE, escaparHtml, obtenerPendientes, type Pendiente } from '@/lib/aprobacionesPendientes';
 import { esCierreDeMes, esDiaHabil, fechaBogota, ultimoDiaDelMes } from '@/lib/diasHabilesColombia';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
-// Se envía lo que lleve MÁS de este número de días hábiles por aprobar.
-const DIAS_HABILES_LIMITE = 2;
-// En los últimos días hábiles del mes el mensaje es urgente e incluye todos los pendientes, sin importar los días.
-// Solo avisa: el rechazo lo hace Contabilidad manualmente.
-const DIAS_HABILES_CIERRE = 3;
 // Tope de seguridad: Teams acepta mensajes de hasta 27.000 bytes.
 const MAX_DOCUMENTOS_POR_MENSAJE = 100;
 
@@ -53,6 +48,7 @@ export async function GET(req: Request) {
             return NextResponse.json({ hoy, diaHabil: false, totalDocumentos: 0, mensajes: [], sinCorreo: [] });
         }
 
+        // En cierre de mes se incluyen todos los pendientes, sin importar los días.
         const cierre = esCierreDeMes(hoy, DIAS_HABILES_CIERRE);
         const pendientes = (await obtenerPendientes(hoy)).filter(p => cierre || p.dias > DIAS_HABILES_LIMITE);
         const { conCorreo, sinCorreo } = await asignarCorreos(pendientes);

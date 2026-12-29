@@ -3,6 +3,10 @@ import { getGraphClient, getCachedSiteId, getCachedUserDirectory } from '@/lib/s
 import { diasHabilesTranscurridos, fechaBogota } from '@/lib/diasHabilesColombia';
 
 export const APP_BASE_URL = process.env.NEXT_PUBLIC_APP_URL || 'https://appcontabilidad.vercel.app';
+/** Un documento está vencido cuando lleva MÁS de este número de días hábiles por aprobar. */
+export const DIAS_HABILES_LIMITE = 2;
+/** Últimos días hábiles del mes en que los avisos son urgentes. Solo avisan: Contabilidad rechaza manualmente. */
+export const DIAS_HABILES_CIERRE = 3;
 const ESTADOS_PENDIENTES = ['Por Aprobar', 'Pendiente'];
 const LIMITE_CONSULTA = 1000;
 
