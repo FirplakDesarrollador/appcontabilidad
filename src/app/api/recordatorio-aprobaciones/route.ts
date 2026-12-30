@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { asignarCorreos, DIAS_HABILES_CIERRE, DIAS_HABILES_LIMITE, enlacePendientes, escaparHtml, obtenerPendientes, type Pendiente } from '@/lib/aprobacionesPendientes';
+import { asignarCorreos, DIAS_HABILES_CIERRE, DIAS_HABILES_LIMITE, enlacePendientes, escaparHtml, obtenerPendientes, saludo, type Pendiente } from '@/lib/aprobacionesPendientes';
 import { esCierreDeMes, esDiaHabil, fechaBogota, ultimoDiaDelMes } from '@/lib/diasHabilesColombia';
 
 export const dynamic = 'force-dynamic';
@@ -25,7 +25,7 @@ function construirMensaje(nombre: string, items: Pendiente[], hoy: string): stri
     const urgente = cierre
         ? `<p><strong>URGENTE - Cierre de mes:</strong> necesitamos tu aprobación lo antes posible. Los documentos que no estén aprobados pasarán a ser rechazados el ${finDeMes}, último día del mes.</p>`
         : '';
-    return urgente + `<p>Hola ${primerNombre}, buenos días. Tienes ${cantidad} ${cierre ? '' : `con más de ${DIAS_HABILES_LIMITE} días hábiles `}por aprobar:</p>`
+    return urgente + `<p>Hola ${primerNombre}, ${saludo()}. Tienes ${cantidad} ${cierre ? '' : `con más de ${DIAS_HABILES_LIMITE} días hábiles `}por aprobar:</p>`
         + `<ul>${filas}</ul>`
         + (restantes > 0 ? `<p>Y ${restantes} más.</p>` : '')
         + (enlace ? `<p><a href="${escaparHtml(enlace)}">Ver todos mis pendientes</a></p>` : '');

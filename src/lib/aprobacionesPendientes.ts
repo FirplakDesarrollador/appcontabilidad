@@ -50,6 +50,12 @@ export function enlacePendientes(items: Pendiente[]): string | null {
     return `${APP_BASE_URL}/externo/pendientes?responsable=${encodeURIComponent(responsable)}`;
 }
 
+/** Saludo según la hora de Bogotá. */
+export function saludo(): string {
+    const hora = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Bogota', hour: 'numeric', hourCycle: 'h23' }).format(new Date()));
+    return hora < 12 ? 'buenos días' : hora < 18 ? 'buenas tardes' : 'buenas noches';
+}
+
 /** Todos los documentos por aprobar, del más antiguo al más reciente. */
 export async function obtenerPendientes(hoy: string): Promise<Pendiente[]> {
     const [facturas, documentos, viventta] = await Promise.all([
@@ -131,7 +137,10 @@ export async function asignarCorreos(pendientes: Pendiente[]) {
             .filter(u => normalizar(u.name) === normalizar(p.responsable))
             .map(u => correoValido(u.email))
             .filter((c): c is string => c !== null))];
-        const correo = p.correo || (candidatos.length === 1 ? candidatos[0] : null);
+        // Si la persona también figura con un correo personal, vale el corporativo.
+        const corporativos = candidatos.filter(c => c.endsWith('@firplak.com'));
+        const unico = corporativos.length ? corporativos : candidatos;
+        const correo = p.correo || (unico.length === 1 ? unico[0] : null);
         if (correo) conCorreo.push({ ...p, correo });
         else sinCorreo.push({
             responsable: p.responsable || '(sin responsable)',

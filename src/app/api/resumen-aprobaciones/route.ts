@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { APP_BASE_URL, asignarCorreos, DIAS_HABILES_CIERRE, DIAS_HABILES_LIMITE, escaparHtml, obtenerPendientes, type Pendiente } from '@/lib/aprobacionesPendientes';
+import { APP_BASE_URL, asignarCorreos, DIAS_HABILES_CIERRE, DIAS_HABILES_LIMITE, escaparHtml, obtenerPendientes, saludo, type Pendiente } from '@/lib/aprobacionesPendientes';
 import { esCierreDeMes, esDiaHabil, fechaBogota, ultimoDiaDelMes } from '@/lib/diasHabilesColombia';
 import { getGraphClient } from '@/lib/sharepoint';
 
@@ -35,10 +35,11 @@ function construirMensaje(lineas: string[], total: number, vencidos: number, hoy
     const cantidad = `<strong>${contar(total, 'documento', 'documentos')} por aprobar</strong>`
         + (vencidos ? `, ${vencidos === total ? 'todos' : vencidos} con más de ${DIAS_HABILES_LIMITE} días hábiles` : '');
     const fecha = formato(hoy, { weekday: 'long', day: 'numeric', month: 'long' }).replace(',', '');
+    const saludoInicial = saludo().replace('b', 'B');
     const intro = cierre
         ? `<p><strong>URGENTE: estamos en cierre de mes.</strong> Los documentos que no estén aprobados pasarán a ser rechazados el <strong>${formato(ultimoDiaDelMes(hoy), { day: 'numeric', month: 'long' })}</strong>, último día del mes.</p>`
-            + `<p>Buenos días. Hoy, ${fecha}, tenemos ${cantidad}. Por favor revisen y aprueben los suyos hoy mismo:</p>`
-        : `<p>Buenos días. Hoy, ${fecha}, tenemos ${cantidad}. Les agradecemos revisar y aprobar los que tienen a su cargo:</p>`;
+            + `<p>${saludoInicial}. Hoy, ${fecha}, tenemos ${cantidad}. Por favor revisen y aprueben los suyos hoy mismo:</p>`
+        : `<p>${saludoInicial}. Hoy, ${fecha}, tenemos ${cantidad}. Les agradecemos revisar y aprobar los que tienen a su cargo:</p>`;
     return {
         subject: cierre ? 'URGENTE - Cierre de mes: aprobación de facturas' : 'Aprobación de facturas',
         html: intro
