@@ -1,4 +1,5 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2'
+import { unzipSync } from 'npm:fflate@0.8.2'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -6,9 +7,139 @@ const corsHeaders = {
 }
 
 const INBOX_BASE_URL = "https://fone-reception-inbox-pro.azurewebsites.net"
+const RECEPTION_DOMAIN_URL = "https://reception-domain-service.facture.co"
 const FACTURE_AUTH_URL = "https://api.facture.co/PLColab.Identity/Auth/Login"
 const CONSTANT_ID = "0b409936-666f-4a61-8efd-a9c400d9fa7f"
 const POWER_AUTOMATE_WEBHOOK = "https://8c18912a4169ec67aa9b39bdfb7cc3.10.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/13/workflows/8dee7c5363ad40c9957ff2439f937723/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=TuYk4u4aCqx_kWf4Ix5vS-MeNeUnvJqK6ikrRjyxiss"
+
+interface FactureAttachment {
+  name: string
+  url: string
+  path: string
+  type: string
+  size: number
+  uploadedAt: string
+}
+
+function sanitizePathPart(value: string): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\w.\- ]+/g, '')
+    .trim()
+    .replace(/\s+/g, '_')
+}
+
+function guessMimeTypeFromFileName(fileName: string): string {
+  const lower = String(fileName || '').toLowerCase()
+  if (lower.endsWith('.pdf')) return 'application/pdf'
+  if (lower.endsWith('.xlsx')) return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  if (lower.endsWith('.xls')) return 'application/vnd.ms-excel'
+  if (lower.endsWith('.csv')) return 'text/csv'
+  if (lower.endsWith('.png')) return 'image/png'
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg'
+  if (lower.endsWith('.webp')) return 'image/webp'
+  if (lower.endsWith('.gif')) return 'image/gif'
+  if (lower.endsWith('.docx')) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  if (lower.endsWith('.doc')) return 'application/msword'
+  if (lower.endsWith('.txt')) return 'text/plain'
+  if (lower.endsWith('.xml')) return 'application/xml'
+  if (lower.endsWith('.zip')) return 'application/zip'
+  return 'application/octet-stream'
+}
+
+/**
+ * Descarga los anexos adicionales (ícono de clip) de una factura desde Facture,
+ * descomprime el ZIP en memoria, sube cada archivo al bucket adjuntos_facturas
+ * y retorna el arreglo listo para guardar en Registro_Facturas.adjuntos_url.
+ */
+async function descargarYSubirAdjuntosFacture(
+  supabase: any,
+  token: string,
+  ldf: string,
+  docNumberToSave: string,
+  cleanNit: string
+): Promise<FactureAttachment[]> {
+  if (!ldf || !token) return []
+  try {
+    const attUrl = `${RECEPTION_DOMAIN_URL}/PLColab.Documents/Document/Attachments/${encodeURIComponent(ldf)}`
+    const attRes = await fetch(attUrl, {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+    if (!attRes.ok) {
+      if (attRes.status !== 404 && attRes.status !== 204) {
+        console.warn(`[sincronizar-con-facture] Attachments HTTP ${attRes.status} para ${ldf}`)
+      }
+      return []
+    }
+
+    const rawBytes = new Uint8Array(await attRes.arrayBuffer())
+    if (rawBytes.length < 4) return []
+
+    const folderName = sanitizePathPart(docNumberToSave || cleanNit || 'factura') || 'factura'
+    const filesToUpload: Array<{ name: string; bytes: Uint8Array; type: string }> = []
+
+    const isZip = rawBytes[0] === 0x50 && rawBytes[1] === 0x4b
+    if (isZip) {
+      const unzipped = unzipSync(rawBytes)
+      for (const [entryPath, fileBytes] of Object.entries(unzipped)) {
+        if (!fileBytes || fileBytes.length === 0) continue
+        if (entryPath.endsWith('/') || entryPath.includes('__MACOSX/')) continue
+        const baseName = entryPath.split('/').pop() || entryPath
+        if (!baseName || baseName.startsWith('.')) continue
+        filesToUpload.push({
+          name: baseName,
+          bytes: fileBytes,
+          type: guessMimeTypeFromFileName(baseName)
+        })
+      }
+    } else {
+      const cd = attRes.headers.get('content-disposition') || ''
+      const fnMatch = cd.match(/filename\*?=(?:UTF-8''|")?([^";\r\n"]+)/i)
+      const baseName = fnMatch ? decodeURIComponent(fnMatch[1].trim()) : `adjunto_${folderName}.pdf`
+      const contentType = attRes.headers.get('content-type') || guessMimeTypeFromFileName(baseName)
+      filesToUpload.push({ name: baseName, bytes: rawBytes, type: contentType })
+    }
+
+    const uploaded: FactureAttachment[] = []
+    for (const f of filesToUpload) {
+      const safeName = sanitizePathPart(f.name) || `adjunto_${Date.now()}`
+      const storagePath = `${folderName}/${safeName}`
+      const { error: upErr } = await supabase.storage
+        .from('adjuntos_facturas')
+        .upload(storagePath, f.bytes, {
+          contentType: f.type,
+          upsert: true
+        })
+
+      if (upErr) {
+        console.warn(`[sincronizar-con-facture] Error subiendo adjunto ${storagePath}:`, upErr.message)
+        continue
+      }
+
+      const { data: pubUrlData } = supabase.storage
+        .from('adjuntos_facturas')
+        .getPublicUrl(storagePath)
+
+      uploaded.push({
+        name: f.name,
+        url: pubUrlData.publicUrl,
+        path: storagePath,
+        type: f.type,
+        size: f.bytes.length,
+        uploadedAt: new Date().toISOString()
+      })
+    }
+
+    if (uploaded.length > 0) {
+      console.log(`[sincronizar-con-facture] 📎 ${uploaded.length} adjunto(s) de Facture guardados para ${docNumberToSave}: ${uploaded.map((u) => u.name).join(', ')}`)
+    }
+    return uploaded
+  } catch (err: any) {
+    console.warn(`[sincronizar-con-facture] Error procesando adjuntos de Facture para ${ldf}:`, err?.message || err)
+    return []
+  }
+}
 
 async function obtenerDatosResponsable(supabase: any, cleanNit: string) {
   let responsable: string | null = null
@@ -466,6 +597,7 @@ Deno.serve(async (req: Request) => {
 
           // Obtener detalle de Facture (necesario para la URL del XML UBL y la URI del PDF)
           let docData: any = null
+          let factureAttachments: FactureAttachment[] = []
           if (ldf && ldf.includes('(')) {
             try {
               if (!lazyToken) {
@@ -476,6 +608,9 @@ Deno.serve(async (req: Request) => {
               })
               if (docRes.ok) {
                 docData = await docRes.json()
+              }
+              if (item.hasAttachments === true) {
+                factureAttachments = await descargarYSubirAdjuntosFacture(supabase, lazyToken, ldf, docNumberToSave, cleanNit)
               }
             } catch (dErr) {
               console.warn(`[sincronizar-con-facture] No se pudo obtener detalle de Facture para ${ldf}:`, dErr)
@@ -532,6 +667,7 @@ Deno.serve(async (req: Request) => {
             Procesado: 'false',
             fp: docData?.URI || null,
             documentos: docData?.URI || null,
+            adjuntos_url: factureAttachments.length > 0 ? factureAttachments : null,
             datos_xml: datosXml,
             updated_at: new Date().toISOString()
           }
@@ -706,9 +842,10 @@ Deno.serve(async (req: Request) => {
           ? (isNC ? 'Nota Crédito sincronizada automáticamente desde Facture (Responsable asignado)' : 'Sincronizada automáticamente desde Facture (Responsable asignado)')
           : (isNC ? 'Nota Crédito sincronizada automáticamente desde Facture' : 'Sincronizada automáticamente desde Facture')
 
-        // Obtener y subir PDF si existe LDF
+        // Obtener y subir PDF (y anexos adicionales si hasAttachments === true) si existe LDF
         let pdfPublicUrl: string | null = null
         let docData: any = null
+        let factureAttachments: FactureAttachment[] = []
         if (ldf) {
           try {
             const docRes = await fetch(`${INBOX_BASE_URL}/PLColab.Documents/Document/Get/${encodeURIComponent(ldf)}`, {
@@ -745,6 +882,10 @@ Deno.serve(async (req: Request) => {
           } catch (pdfErr) {
             console.warn(`[sincronizar-con-facture] No se pudo adjuntar PDF para ${ldf}:`, pdfErr)
           }
+
+          if (item.hasAttachments === true) {
+            factureAttachments = await descargarYSubirAdjuntosFacture(supabase, token, ldf, docNumberToSave, cleanNit)
+          }
         }
 
         const datosXml = await extraerDatosDeXml(docData?.UBL, docData, item, ldf)
@@ -777,6 +918,7 @@ Deno.serve(async (req: Request) => {
           Procesado: 'false',
           fp: pdfPublicUrl || docData?.URI || null,
           documentos: pdfPublicUrl || docData?.URI || null,
+          adjuntos_url: factureAttachments.length > 0 ? factureAttachments : null,
           datos_xml: datosXml,
           updated_at: new Date().toISOString()
         }
